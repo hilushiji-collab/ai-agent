@@ -1,0 +1,56 @@
+# 生产编排：pg(pgvector) + redis + app(容器) + nginx，全在内网，app 不直接暴露。
+# 端口仍用 5433/6380/8090 区间，避免和你 battery_ 及 dev 栈冲突。
+# 用法：docker-compose -f docker-compose.prod.yml up -d --build
+services:
+  ai-agent-pg:
+    image: pgvector/pgvector:pg16
+    container_name: ai-agent-pg-prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aiagent
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-aiagent_pwd}
+      POSTGRES_DB: ai_agent
+    volumes: ["ai_agent_prod_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiagent -d ai_agent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ai-agent-redis:
+    image: redis:7
+    container_name: ai-agent-redis-prod
+    restart: unless-stopped
+
+  app:
+    build: .
+    container_name: ai-agent-app
+    restart: unless-stopped
+    depends_on:
+      ai-agent-pg:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://aiagent:${PG_PASSWORD:-aiagent_pwd}@ai-agent-pg:5432/ai_agent
+      REDIS_URL: redis://ai-agent-redis:6379
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      JWT_SECRET: ${JWT_SECRET:?must set in prod}
+      MASTER_KEY: ${MASTER_KEY:?must set in prod}
+      SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-admin}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-admin12345}
+      ENFORCE_QUOTA: "true"
+      MODERATION_ENABLED: "true"
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    expose: ["3000"]
+
+  ai-agent-nginx:
+    image: nginx:alpine
+    container_name: ai-agent-nginx-prod
+    restart: unless-stopped
+    depends_on: [app]
+    ports: ["8090:8080"]   # 对外入口
+    volumes: ["./nginx/prod.conf:/etc/nginx/conf.d/default.conf:ro"]
+
+volumes:
+  ai_agent_prod_pg:

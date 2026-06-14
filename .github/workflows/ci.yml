@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend:
+    name: 后端 (lint/typecheck/build/test)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: aiagent
+          POSTGRES_PASSWORD: aiagent_pwd
+          POSTGRES_DB: ai_agent
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U aiagent -d ai_agent"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7
+        ports: ["6380:6379"]
+    env:
+      DATABASE_URL: postgresql://aiagent:aiagent_pwd@localhost:5433/ai_agent
+      REDIS_URL: redis://localhost:6380
+      JWT_SECRET: ci-secret
+      MASTER_KEY: ci-master-key
+      DEEPSEEK_API_KEY: sk-ci-placeholder
+      MODERATION_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - name: 类型检查
+        run: npm run typecheck
+      - name: 生产构建
+        run: npm run build
+      - name: 迁移 + 种子
+        run: npm run migrate && npm run seed
+      # 说明：system-test 需要真实 LLM key，CI 里跑会失败；
+      # 此处仅验证构建/迁移。真实回归测试在带 key 的环境跑 npm run test:system。
+
+  web:
+    name: 前端 (typecheck/build)
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: web } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci
+      - run: npx tsc -b
+      - run: npm run build
+
+  docker:
+    name: 构建并推送容器镜像
+    needs: [backend, web]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # 推送到 GHCR
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: 登录 GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 构建(并在 push 时推送)镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' }}   # PR 只构建不推送
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

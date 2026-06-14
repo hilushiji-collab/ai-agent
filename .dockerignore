@@ -1,0 +1,10 @@
+node_modules
+dist
+web
+docs
+.git
+.env
+*.log
+.DS_Store
+tests
+examples

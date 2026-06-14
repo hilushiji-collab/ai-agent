@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Agent · 流式测试页</title>
+    <style>
+      body { font-family: system-ui, sans-serif; max-width: 680px; margin: 40px auto; padding: 0 16px; }
+      h1 { font-size: 20px; }
+      #out { white-space: pre-wrap; border: 1px solid #ddd; border-radius: 8px; padding: 12px; min-height: 120px; }
+      .row { display: flex; gap: 8px; margin: 12px 0; }
+      input { flex: 1; padding: 8px; }
+      button { padding: 8px 14px; cursor: pointer; }
+      small { color: #888; }
+    </style>
+  </head>
+  <body>
+    <h1>AI Agent · 流式测试页</h1>
+    <small>演示 SSE 流式输出。会自动新建一个会话。</small>
+    <div class="row">
+      <input id="msg" placeholder="输入消息，回车发送" value="用三句话介绍一下你自己" />
+      <button id="send">发送(流式)</button>
+    </div>
+    <div id="out"></div>
+
+    <script>
+      const out = document.getElementById("out");
+      const input = document.getElementById("msg");
+      let convId = null;
+
+      async function ensureConv() {
+        if (convId) return convId;
+        const r = await fetch("/api/conversations", { method: "POST" });
+        convId = (await r.json()).id;
+        return convId;
+      }
+
+      async function send() {
+        const content = input.value.trim();
+        if (!content) return;
+        out.textContent = "";
+        const id = await ensureConv();
+
+        const res = await fetch(`/api/conversations/${id}/messages/stream`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        });
+
+        // 解析 SSE：按 \n\n 分帧，取 data: 行
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buf = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+          for (const frame of frames) {
+            const line = frame.split("\n").find((l) => l.startsWith("data:"));
+            if (!line) continue;
+            const data = JSON.parse(line.slice(5).trim());
+            if (data.text) out.textContent += data.text; // 逐字追加
+          }
+        }
+      }
+
+      document.getElementById("send").onclick = send;
+      input.addEventListener("keydown", (e) => e.key === "Enter" && send());
+    </script>
+  </body>
+</html>

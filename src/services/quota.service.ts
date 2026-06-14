@@ -1,0 +1,179 @@
+/**
+ * ============================================================
+ * 三层时间窗额度引擎（P1 改为套餐驱动）
+ * ============================================================
+ * 三层：近5小时 / 本周 / 本月。放行 = 三层全部未超。
+ * 上限来源：套餐(plan)——月度=plan.quota_tokens，周/5h=plan.features。
+ * 用量存储：月度=accounts.month_used(PG, 持久)，5h/周=Redis(自带TTL)。
+ * 计量口径：以上游真实 token 入账(P1 精确计量, ADR-C2)。
+ * ============================================================
+ */
+import { redis } from "../infra/redis";
+import { config } from "../config";
+import { Errors } from "../errors";
+import { addMonthUsed, reserveMonthUsed } from "../repositories/account.repo";
+import { planLimits, type AccountWithPlan } from "./account.service";
+
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+
+function fiveHourWindow(now: number) {
+  const idx = Math.floor(now / FIVE_HOURS_MS);
+  const resetAt = (idx + 1) * FIVE_HOURS_MS;
+  return { key: idx, resetAt, ttl: Math.ceil((resetAt - now) / 1000) };
+}
+function weekWindow(now: number) {
+  const d = new Date(now);
+  const day = (d.getDay() + 6) % 7; // 周一=0
+  const monday = new Date(d);
+  monday.setHours(0, 0, 0, 0);
+  monday.setDate(d.getDate() - day);
+  const nextMonday = monday.getTime() + 7 * 24 * 60 * 60 * 1000;
+  return { key: monday.getTime(), resetAt: nextMonday, ttl: Math.ceil((nextMonday - now) / 1000) };
+}
+
+const key5h = (aid: string, k: number) => `q:5h:${aid}:${k}`;
+const keyWk = (aid: string, k: number) => `q:wk:${aid}:${k}`;
+
+/** 三层额度状态（给 /auth/me 用）。 */
+export async function getQuotaStatus(acc: AccountWithPlan) {
+  const now = Date.now();
+  const lim = planLimits(acc);
+  const w5 = fiveHourWindow(now);
+  const ww = weekWindow(now);
+
+  const used5h = Number((await redis.get(key5h(acc.id, w5.key))) ?? 0);
+  const usedWk = Number((await redis.get(keyWk(acc.id, ww.key))) ?? 0);
+
+  return {
+    fiveHour: { limit: lim.limit5h, used: used5h, resetAt: new Date(w5.resetAt).toISOString() },
+    week: { limit: lim.limitWeek, used: usedWk, resetAt: new Date(ww.resetAt).toISOString() },
+    month: {
+      limit: lim.limitMonth,
+      used: Number(acc.month_used),
+      resetAt: new Date(acc.month_reset_at).toISOString(),
+    },
+    plan: acc.plan ? { code: acc.plan.code, name: acc.plan.name } : null,
+  };
+}
+
+/** 发送前校验：任一层超限即抛 402，并说明哪层、何时重置。 */
+export async function checkQuota(acc: AccountWithPlan) {
+  if (!config.enforceQuota) return;
+  const s = await getQuotaStatus(acc);
+  const checks: Array<[string, { limit: number; used: number; resetAt: string }]> = [
+    ["近5小时", s.fiveHour],
+    ["本周", s.week],
+    ["本月", s.month],
+  ];
+  for (const [name, w] of checks) {
+    if (w.limit > 0 && w.used >= w.limit) {
+      const t = new Date(w.resetAt);
+      const hh = String(t.getHours()).padStart(2, "0");
+      const mm = String(t.getMinutes()).padStart(2, "0");
+      throw Errors.paymentRequired(`${name}额度已用尽，将于 ${hh}:${mm} 重置（可升级套餐）`);
+    }
+  }
+}
+
+/** 入账：把本次真实 token 同时累加到三层。 */
+export async function chargeQuota(accountId: string, tokens: number) {
+  if (tokens <= 0) return;
+  const now = Date.now();
+  const w5 = fiveHourWindow(now);
+  const ww = weekWindow(now);
+
+  const k5 = key5h(accountId, w5.key);
+  await redis.incrby(k5, tokens);
+  await redis.expire(k5, w5.ttl);
+  const kw = keyWk(accountId, ww.key);
+  await redis.incrby(kw, tokens);
+  await redis.expire(kw, ww.ttl);
+
+  await addMonthUsed(accountId, tokens); // PG 原子自增
+}
+
+// ============================================================
+// 原子预扣 + 真实用量对账（关闭“先读后扣”并发竞态）
+// ============================================================
+// 旧的 checkQuota(读) → LLM → chargeQuota(写) 之间存在 TOCTOU：N 个并发请求都读到“未超限”
+// 而后一起入账，可穿透上限。改为：发起前按估算 token 原子预扣(任一层超限即 402)，
+// 调用结束后用真实 token 对账(delta=真实-估算，可正可负地回填三层)。
+// ============================================================
+
+export interface QuotaReservation {
+  accountId: string;
+  est: number;
+  k5: string;
+  kw: string;
+  enforced: boolean;
+}
+
+/** 估算本次请求 token（保守上界，仅用于预扣；结束后按真实用量对账退还差额）。 */
+export function estimateTokens(messages: Array<{ content?: unknown }>, completionBuffer = 512): number {
+  let chars = 0;
+  for (const m of messages) if (typeof m?.content === "string") chars += (m.content as string).length;
+  return Math.ceil(chars / 2) + completionBuffer; // 中英混合的粗略上界 + 补全预留
+}
+
+function throwQuota(name: string, resetAtMs: number): never {
+  const t = new Date(resetAtMs);
+  const hh = String(t.getHours()).padStart(2, "0");
+  const mm = String(t.getMinutes()).padStart(2, "0");
+  throw Errors.paymentRequired(`${name}额度已用尽，将于 ${hh}:${mm} 重置（可升级套餐）`);
+}
+
+/**
+ * 发起前原子预扣 est 个 token。任一时间窗超限 → 回滚已扣并抛 402。
+ * 返回预扣凭据，调用结束后必须用 settleQuota 对账(无论成功失败)。
+ */
+export async function reserveQuota(acc: AccountWithPlan, estTokens: number): Promise<QuotaReservation> {
+  const accountId = acc.id;
+  const est = Math.max(1, Math.ceil(estTokens));
+  if (!config.enforceQuota) return { accountId, est, k5: "", kw: "", enforced: false };
+
+  const now = Date.now();
+  const w5 = fiveHourWindow(now);
+  const ww = weekWindow(now);
+  const lim = planLimits(acc);
+  const k5 = key5h(accountId, w5.key);
+  const kw = keyWk(accountId, ww.key);
+
+  // 1) 近5小时窗：原子自增后判断；超限则回滚自身
+  const new5 = await redis.incrby(k5, est);
+  await redis.expire(k5, w5.ttl);
+  if (lim.limit5h > 0 && new5 > lim.limit5h) {
+    await redis.incrby(k5, -est);
+    throwQuota("近5小时", w5.resetAt);
+  }
+  // 2) 本周窗：超限则回滚 周窗 + 5小时窗
+  const newWk = await redis.incrby(kw, est);
+  await redis.expire(kw, ww.ttl);
+  if (lim.limitWeek > 0 && newWk > lim.limitWeek) {
+    await redis.incrby(kw, -est);
+    await redis.incrby(k5, -est);
+    throwQuota("本周", ww.resetAt);
+  }
+  // 3) 本月窗：PG 条件原子预扣；失败则回滚两个 Redis 窗
+  const ok = await reserveMonthUsed(accountId, est, lim.limitMonth);
+  if (!ok) {
+    await redis.incrby(kw, -est);
+    await redis.incrby(k5, -est);
+    throwQuota("本月", new Date(acc.month_reset_at).getTime());
+  }
+
+  return { accountId, est, k5, kw, enforced: true };
+}
+
+/**
+ * 对账：用真实 token 修正预扣（delta = 真实 - 估算，可正可负）。
+ * 失败/中断时传 actualTokens=0 即释放全部预扣。incrby 不影响既有 TTL。
+ */
+export async function settleQuota(r: QuotaReservation, actualTokens: number): Promise<void> {
+  if (!r.enforced) return;
+  const actual = Math.max(0, Math.ceil(actualTokens));
+  const delta = actual - r.est;
+  if (delta === 0) return;
+  await redis.incrby(r.k5, delta);
+  await redis.incrby(r.kw, delta);
+  await addMonthUsed(r.accountId, delta);
+}

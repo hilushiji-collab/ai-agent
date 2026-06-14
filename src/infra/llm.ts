@@ -1,0 +1,108 @@
+/**
+ * DeepSeek 调用封装。
+ * - OpenAI 兼容，只改 baseURL。
+ * - 自己控制重试(指数退避)：仅对 429/5xx/超时重试，对 4xx(除 429) 不重试。
+ */
+import OpenAI from "openai";
+import { config } from "../config";
+import { logger } from "../logger";
+import { Errors } from "../errors";
+
+export const MODEL = config.deepseekModel;
+
+/**
+ * 按"服务地址 + 密钥"缓存 OpenAI 客户端（多供应商：DeepSeek / Kimi / GLM ...）。
+ * 这些厂商都是 OpenAI 兼容接口，只是 baseURL 和 key 不同。
+ */
+const clients = new Map<string, OpenAI>();
+function getClient(baseUrl?: string, apiKey?: string): OpenAI {
+  const url = baseUrl || config.deepseekBaseUrl; // 留空回退到 .env 默认 DeepSeek
+  const key = apiKey || config.deepseekApiKey;
+  const cacheKey = `${url}|${key}`;
+  let c = clients.get(cacheKey);
+  if (!c) {
+    c = new OpenAI({ baseURL: url, apiKey: key, timeout: config.llmTimeoutMs, maxRetries: 0 });
+    clients.set(cacheKey, c);
+  }
+  return c;
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= config.llmMaxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      lastErr = err;
+      const status: number | undefined = err?.status;
+      // 4xx(除限流)是请求本身的问题，重试也没用
+      if (status && status !== 429 && status < 500) throw err;
+      const backoff = 1000 * 2 ** attempt + Math.floor(Math.random() * 200);
+      logger.warn({ attempt, status, backoff }, "LLM 调用失败，准备重试");
+      await sleep(backoff);
+    }
+  }
+  throw lastErr;
+}
+
+export interface ChatOpts {
+  messages: any[];
+  model?: string; // 不传则用默认 MODEL
+  baseUrl?: string; // 该模型的服务地址(多供应商)
+  apiKey?: string; // 该模型的密钥
+  tools?: any[];
+  tool_choice?: any;
+  response_format?: any;
+  temperature?: number;
+  signal?: AbortSignal; // 取消信号(客户端断开 → 主动中止上游调用，停止烧 token)
+}
+
+// 把供应商配置(baseUrl/apiKey)与取消信号从请求参数里拆出，剩下的传给 OpenAI SDK body
+function splitOpts(opts: ChatOpts) {
+  const { baseUrl, apiKey, model, signal, ...rest } = opts;
+  return { client: getClient(baseUrl, apiKey), model: model || MODEL, rest, signal };
+}
+
+/** 把上游错误映射成对用户友好的文案（区分"繁忙"与"失败"）。 */
+export function llmErrorMessage(err: any): string {
+  const status = err?.status;
+  if (status === 429 || (status && status >= 500)) {
+    return "模型服务繁忙，请稍后重试"; // DeepSeek 高峰期偶发
+  }
+  return "模型调用失败";
+}
+
+/** 非流式对话。 */
+export async function chat(opts: ChatOpts) {
+  const { client, model, rest, signal } = splitOpts(opts);
+  try {
+    return await withRetry(() => client.chat.completions.create({ model, stream: false, ...rest }, { signal }));
+  } catch (err: any) {
+    logger.error({ err: err?.message, status: err?.status, model }, "LLM chat 最终失败");
+    throw Errors.llm(llmErrorMessage(err));
+  }
+}
+
+/**
+ * 流式对话：yield { content?, usage? }。
+ * 开启 stream_options.include_usage → 末个 chunk 带**真实 usage**(精确计量, ADR-C2)。
+ */
+export async function* chatStream(opts: ChatOpts): AsyncGenerator<{ content?: string; usage?: any }> {
+  const { client, model, rest, signal } = splitOpts(opts);
+  const stream = await client.chat.completions.create(
+    {
+      model,
+      stream: true,
+      stream_options: { include_usage: true },
+      ...rest,
+    },
+    { signal },
+  );
+  for await (const chunk of stream) {
+    const content = chunk.choices[0]?.delta?.content;
+    const usage = (chunk as any).usage; // 仅末个 chunk 有
+    if (content || usage) yield { content: content ?? undefined, usage };
+  }
+}
