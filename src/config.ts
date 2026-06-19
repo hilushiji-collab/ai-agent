@@ -50,6 +50,11 @@ const schema = z.object({
 
   // ===== 游客试用 =====
   GUEST_DAILY_LIMIT: z.coerce.number().default(3), // 未登录游客每 IP 每日免费对话次数
+
+  // ===== 通知 / 自动续费（Provider 可插拔；默认占位，不真正外发）=====
+  NOTIFY_PROVIDER: z.string().default("log"), // log（占位）| aliyun | twilio | smtp ...
+  RENEW_BEFORE_DAYS: z.coerce.number().default(1), // 到期前几天发起免密续费
+  REMIND_BEFORE_DAYS: z.coerce.number().default(3), // 到期前几天给未开续费者发提醒
 });
 
 const parsed = schema.safeParse(process.env);
@@ -119,4 +124,8 @@ export const config = {
   moderationRegion: e.MODERATION_REGION,
 
   guestDailyLimit: e.GUEST_DAILY_LIMIT,
+
+  notifyProvider: e.NOTIFY_PROVIDER,
+  renewBeforeDays: e.RENEW_BEFORE_DAYS,
+  remindBeforeDays: e.REMIND_BEFORE_DAYS,
 };

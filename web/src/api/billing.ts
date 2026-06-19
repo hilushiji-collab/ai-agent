@@ -16,6 +16,8 @@ export interface Subscription {
   balanceCents: number;
   monthUsed: number;
   quotaTokens: number;
+  overagePricePerToken: number; // 元/token，0=不可超量
+  autoRenew: boolean;
 }
 
 export interface Order {
@@ -36,4 +38,10 @@ export const billing = {
     api.post<{ orderId: string; amountCents: number; payUrl: string }>("/billing/orders", { planCode }).then((r) => r.data),
   // 沙箱模拟支付（真实渠道由各自回调完成）
   mockPay: (orderId: string) => api.post(`/billing/orders/${orderId}/mock-pay`).then((r) => r.data),
+  // 钱包充值（用于超量计费）：下单后同样走 mockPay 完成
+  recharge: (amountCents: number) =>
+    api.post<{ orderId: string; amountCents: number; payUrl: string }>("/billing/recharge", { amountCents }).then((r) => r.data),
+  // 自动续费开关（沙箱即时生效；接入真实支付后会返回签约 signUrl 供用户授权）
+  setAutoRenew: (enabled: boolean, planCode?: string) =>
+    api.post<{ autoRenew: boolean; signUrl?: string }>("/billing/auto-renew", { enabled, planCode }).then((r) => r.data),
 };

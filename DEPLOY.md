@@ -127,6 +127,28 @@ gunzip -c /data/backups/ai_agent_YYYYMMDD_HHMMSS.sql.gz \
 
 ---
 
+## 6.5 定时任务（自动续费 / 到期提醒）
+
+收入引擎的续费与提醒由外部定时器触发（应用本身不内置调度，便于多实例下只跑一份）。
+
+```bash
+# 容器内/服务器上（生产用构建产物）
+node dist/cron.mjs reminders   # 给即将到期、未开自动续费的用户发提醒
+node dist/cron.mjs renewals    # 对到期订阅发起免密代扣续费
+# 开发期等价：npm run cron all
+
+# crontab 示例（每日各一次）
+30 9 * * *  cd /app && node dist/cron.mjs reminders
+0  3 * * *  cd /app && node dist/cron.mjs renewals
+```
+
+- **可插拔 Provider**：通知走 `NOTIFY_PROVIDER`（默认 `log` 仅打日志、不外发），自动续费走支付 Provider 的 `chargeOffSession`（免密代扣）。接入真实**云短信/邮件**与**支付免密代扣签约**后，仅实现并注册对应 Provider，业务与 cron 脚本零改动。
+- 窗口：`RENEW_BEFORE_DAYS`（到期前几天续费）、`REMIND_BEFORE_DAYS`（到期前几天提醒）。
+- 排障：超管可手动催跑 `POST /api/admin/billing/{run-renewals,run-reminders}`。
+- 任务**幂等**：到期提醒按周期去重；续费失败置订单 `failed` 并通知用户，可安全重复运行。
+
+---
+
 ## 7. 升级与回滚
 
 **升级**

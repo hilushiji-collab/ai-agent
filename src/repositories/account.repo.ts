@@ -21,7 +21,23 @@ export interface AccountWithPlan {
   region: string;
   month_used: number;
   month_reset_at: Date;
+  auto_renew: boolean;
+  pay_contract: string | null;
+  expiry_notified_at: Date | null;
   plan: PlanRow | null;
+}
+
+/** 续费/提醒任务用的账户视图（联用户拿手机号、联套餐拿价格）。 */
+export interface DueAccountRow {
+  account_id: string;
+  user_id: string;
+  phone: string | null;
+  plan_id: string;
+  plan_code: string;
+  plan_name: string;
+  price_cents: number;
+  pay_contract: string | null;
+  plan_expires_at: Date;
 }
 
 const SELECT_ACCOUNT = `
@@ -73,6 +89,116 @@ export async function reserveMonthUsed(accountId: string, est: number, limit: nu
     [est, accountId, limit],
   );
   return (r.rowCount ?? 0) > 0;
+}
+
+/**
+ * 超量原子预扣（月额度已满后的放行路径）：在一条 UPDATE 内完成
+ *   ① 计算本次超出配额的 token 数 overage = max(0, est - max(0, limit - month_used))
+ *   ② 按 overagePrice(元/token) 折算应扣余额(分，向上取整)
+ *   ③ 仅当余额足够时：month_used += est 且 balance_cents -= 应扣分
+ * 由 PG 行锁保证并发安全（与 reserveMonthUsed 同源思路）。
+ * 返回 null = 余额不足（调用方应抛 402）；否则返回本次预扣的 token/分，供对账退差。
+ */
+export async function reserveOverage(
+  accountId: string,
+  est: number,
+  limit: number,
+  overagePrice: number,
+): Promise<{ overageTokens: number; reservedCents: number } | null> {
+  const r = await pool.query<{ overage_tokens: string; reserved_cents: string }>(
+    `WITH calc AS (
+       SELECT id,
+              GREATEST(0, $2::bigint - GREATEST(0, $3::bigint - month_used)) AS overage_tokens
+       FROM accounts WHERE id = $1
+     )
+     UPDATE accounts a
+        SET month_used    = a.month_used + $2,
+            balance_cents = a.balance_cents - CEIL(calc.overage_tokens * $4::numeric * 100)
+       FROM calc
+      WHERE a.id = calc.id
+        AND a.balance_cents >= CEIL(calc.overage_tokens * $4::numeric * 100)
+     RETURNING calc.overage_tokens AS overage_tokens,
+               CEIL(calc.overage_tokens * $4::numeric * 100)::bigint AS reserved_cents`,
+    [accountId, est, limit, overagePrice],
+  );
+  if ((r.rowCount ?? 0) === 0) return null;
+  return {
+    overageTokens: Number(r.rows[0].overage_tokens),
+    reservedCents: Number(r.rows[0].reserved_cents),
+  };
+}
+
+/** 原子调整余额(分)。cents 可正可负(正=充值/退差，负=扣费)。 */
+export async function adjustBalance(accountId: string, cents: number): Promise<void> {
+  if (cents === 0) return;
+  await pool.query("UPDATE accounts SET balance_cents = balance_cents + $1 WHERE id = $2", [cents, accountId]);
+}
+
+/** 设置自动续费开关（可同时回填免密代扣签约号）。 */
+export async function setAutoRenew(userId: string, enabled: boolean, contract?: string | null): Promise<void> {
+  await pool.query(
+    `UPDATE accounts
+        SET auto_renew = $1,
+            pay_contract = COALESCE($2, pay_contract)
+      WHERE owner_user_id = $3`,
+    [enabled, contract ?? null, userId],
+  );
+}
+
+/** 待自动续费：已开启 auto_renew、付费套餐、将在 beforeMs 内到期。 */
+export async function findDueRenewals(beforeMs: number): Promise<DueAccountRow[]> {
+  const r = await pool.query<DueAccountRow>(
+    `SELECT a.id AS account_id, a.owner_user_id AS user_id, u.phone,
+            p.id AS plan_id, p.code AS plan_code, p.name AS plan_name, p.price_cents, a.pay_contract,
+            a.plan_expires_at
+       FROM accounts a
+       JOIN plans p ON p.id = a.plan_id
+       JOIN users u ON u.id = a.owner_user_id
+      WHERE a.auto_renew = true
+        AND p.price_cents > 0
+        AND a.plan_expires_at IS NOT NULL
+        AND a.plan_expires_at <= now() + ($1::bigint || ' milliseconds')::interval`,
+    [Math.floor(beforeMs)],
+  );
+  return r.rows;
+}
+
+/** 待到期提醒：付费套餐、将在 withinMs 内到期、未开自动续费、本周期未提醒过。 */
+export async function findExpiringForReminder(withinMs: number): Promise<DueAccountRow[]> {
+  const r = await pool.query<DueAccountRow>(
+    `SELECT a.id AS account_id, a.owner_user_id AS user_id, u.phone,
+            p.id AS plan_id, p.code AS plan_code, p.name AS plan_name, p.price_cents, a.pay_contract,
+            a.plan_expires_at
+       FROM accounts a
+       JOIN plans p ON p.id = a.plan_id
+       JOIN users u ON u.id = a.owner_user_id
+      WHERE a.auto_renew = false
+        AND p.price_cents > 0
+        AND a.plan_expires_at IS NOT NULL
+        AND a.plan_expires_at > now()
+        AND a.plan_expires_at <= now() + ($1::bigint || ' milliseconds')::interval
+        AND (a.expiry_notified_at IS NULL OR a.expiry_notified_at < a.plan_expires_at - interval '40 days')`,
+    [Math.floor(withinMs)],
+  );
+  return r.rows;
+}
+
+/** 标记“已发到期提醒”（本周期去重）。 */
+export async function markExpiryNotified(accountId: string): Promise<void> {
+  await pool.query("UPDATE accounts SET expiry_notified_at = now() WHERE id = $1", [accountId]);
+}
+
+/** 续费成功：延长到期 +30 天、重置本周期用量、清空到期提醒标记。原子。 */
+export async function applyRenewal(accountId: string): Promise<void> {
+  await pool.query(
+    `UPDATE accounts
+        SET plan_expires_at = GREATEST(plan_expires_at, now()) + interval '30 days',
+            month_used = 0,
+            month_reset_at = date_trunc('month', now()) + interval '1 month',
+            expiry_notified_at = NULL
+      WHERE id = $1`,
+    [accountId],
+  );
 }
 
 export async function listPlans(): Promise<PlanRow[]> {

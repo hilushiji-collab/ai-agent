@@ -38,6 +38,7 @@
 - **Agent 工具调用**（时间 / 计算器 / 天气 mock，可扩展）
 - **知识库（RAG）**：建库、上传文档、基于检索的引用问答
 - **订阅购买**：套餐展示、下单、支付（沙箱）、订单记录、我的额度
+- **钱包充值 + 超量计费**：月额度用尽后，可付费套餐按超量单价（带毛利）从钱包余额继续使用，原子扣费 + 真实用量对账退差；免费版硬封顶防滥用
 - **GDPR**：导出我的全部数据、注销账号
 - 三层额度（每 5 小时 / 每周 / 每月）实时显示
 
@@ -139,6 +140,8 @@ cd web && npm install && npm run dev    # http://localhost:5173
 
 打开 **http://localhost:5173**，用 `admin / admin12345` 登录（务必尽快改密）。
 
+> 嫌步骤多？用一键脚本（幂等，已在跑的自动跳过）：`sh start` 启动全部、`sh start serve` 只起后端、`sh start web` 只起前端、`sh start stop` 停止前后端。
+
 冒烟自检：`curl http://localhost:3000/health` 期望 `status: ok`。
 
 ---
@@ -196,10 +199,10 @@ cd web && npm install && npm run dev    # http://localhost:5173
 | 对话 | `POST /api/conversations/:id/messages[/stream]` `POST .../messages/:mid/resend/stream` |
 | Agent | `POST /api/conversations/:id/agent` |
 | 抽取 | `POST /api/extract` |
-| 计费 | `GET /api/billing/{plans,subscription,orders}` `POST /api/billing/orders` `POST /api/billing/orders/:id/mock-pay` |
+| 计费 | `GET /api/billing/{plans,subscription,orders}` `POST /api/billing/orders` `POST /api/billing/orders/:id/mock-pay` `POST /api/billing/recharge`(钱包充值) `POST /api/billing/auto-renew`(自动续费开关) |
 | 知识库 | `GET/POST /api/kb` `DELETE /api/kb/:id` `GET/POST /api/kb/:id/documents` |
-| 后台 | `/api/admin/{users,models,usage,revenue,plans,audit}`（需超管） |
-| 运维 | `GET /health` `GET /metrics` |
+| 后台 | `/api/admin/{users,models,usage,revenue,plans,audit}` `POST /api/admin/billing/{run-renewals,run-reminders}`（需超管） |
+| 运维 | `GET /health` `GET /metrics`；定时任务 `npm run cron {renewals\|reminders\|all}`（生产 `cron:prod`，配 crontab/CronJob） |
 
 > 对话/会话/Agent/抽取接口接受 **JWT 或 API Key**；其余接口仅 JWT。
 > 前端分两块：**chat 应用**（`/`，游客可用）与**管理后台**（`/admin`，仅超管），同代码库不同布局。
@@ -217,6 +220,8 @@ node tests/concurrency-test.mjs  # 并发/竞态：计费幂等 + 配额原子�
 node tests/stream-interrupt.mjs  # 流式中断仍按已消耗计费(防免费泄漏)
 npx tsx tests/sse-abort.ts       # 客户端断开主动取消上游(止损，不再烧 token)
 npx tsx tests/agent-guard.ts     # Agent 护栏：去重防打转 + 扇出上限
+npx tsx tests/overage-billing.ts # 超量计费(12 项)：余额扣费 + 对账退差 + 充值闭环(需 docker PG/Redis)
+npx tsx tests/renewal-notify.ts  # 自动续费 + 到期提醒(12 项)：免密续费/未签约失败/提醒去重(mock Provider)
 node tests/weakness-probe.mjs    # 安全漏洞探针：越权/XFF/弱密钥/校验 等实打
 ```
 回归覆盖：鉴权/注册、精确计量、流式、Agent、重发、模型加密、多供应商路由、内容审核、套餐门控、计费幂等、RAG、越权隔离、营收、GDPR、风控、后台管理。
@@ -265,7 +270,8 @@ app 容器启动自动迁移+种子。对外入口 `http://<host>:8090`。
 ✅ P3 生产化(esbuild构建 / 容器 / 监控 / CI / 备份)
 ✅ P4 RAG 知识库(pgvector)
 ✅ P5 营收看板 + GDPR + 风控
-🔌 待接入(需凭据)：真实支付商户号 / 云内容安全 / 真实嵌入模型
+✅ P6 超量计费(钱包余额按量扣费) + 自动续费/到期提醒(可插拔通知 Provider + cron)
+🔌 待接入(需凭据)：真实支付商户号(含免密代扣签约) / 云短信邮件 / 云内容安全 / 真实嵌入模型
 ```
 
 ---

@@ -15,7 +15,7 @@ export interface OrderRow {
 
 export async function createOrder(o: {
   accountId: string;
-  planId: string;
+  planId: string | null;
   planCode: string;
   amountCents: number;
   provider: string;
@@ -47,6 +47,11 @@ export async function markPaidIfPending(id: string): Promise<boolean> {
     [id],
   );
   return (r.rowCount ?? 0) > 0;
+}
+
+/** 标记订单失败（如自动续费扣款失败）。仅对 pending 生效，幂等。 */
+export async function markFailedIfPending(id: string): Promise<void> {
+  await pool.query("UPDATE orders SET status='failed' WHERE id=$1 AND status='pending'", [id]);
 }
 
 export async function listOrdersByAccount(accountId: string): Promise<OrderRow[]> {

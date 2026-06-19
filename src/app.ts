@@ -27,6 +27,7 @@ import { apiKeysRouter } from "./routes/apikeys";
 import { adminUsersRouter } from "./routes/admin/users";
 import { adminModelsRouter } from "./routes/admin/models";
 import { adminUsageRouter } from "./routes/admin/usage";
+import { adminBillingRouter } from "./routes/admin/billing";
 
 /** 解析 TRUST_PROXY 配置：支持 false/true/跳数/Express 预设字符串。 */
 function parseTrustProxy(v: string): boolean | number | string {
@@ -99,6 +100,7 @@ export function createApp() {
   app.use("/api/admin", requireAuth, requireRole("superadmin"), adminUsersRouter);
   app.use("/api/admin", requireAuth, requireRole("superadmin"), adminModelsRouter);
   app.use("/api/admin", requireAuth, requireRole("superadmin"), adminUsageRouter);
+  app.use("/api/admin", requireAuth, requireRole("superadmin"), adminBillingRouter);
 
   // 静态资源（保留旧的最简测试页）
   app.use(express.static("public"));

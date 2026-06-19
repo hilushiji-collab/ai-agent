@@ -36,6 +36,31 @@ export async function createOrder(userId: string, planCode: string, provider = "
   return { orderId: order.id, amountCents: plan.price_cents, payUrl: pay.payUrl, provider };
 }
 
+/** 钱包充值（用于超量计费）：建一笔 plan_code='recharge' 的订单，支付成功后加到 balance_cents。 */
+export async function createRechargeOrder(userId: string, amountCents: number, provider = "mock") {
+  const amount = Math.floor(amountCents);
+  if (!Number.isInteger(amount) || amount < 100) throw Errors.badRequest("充值金额至少 1 元");
+  if (amount > 1_000_000) throw Errors.badRequest("单次充值金额过大");
+  const account = await loadAccount(userId);
+
+  const order = await orderRepo.createOrder({
+    accountId: account.id,
+    planId: null,
+    planCode: "recharge",
+    amountCents: amount,
+    provider,
+  });
+
+  const pay = await getProvider(provider).createOrder({
+    orderId: order.id,
+    amountCents: amount,
+    subject: `钱包充值 ¥${(amount / 100).toFixed(2)}`,
+  });
+  await orderRepo.setProviderTxn(order.id, pay.providerTxn);
+
+  return { orderId: order.id, amountCents: amount, payUrl: pay.payUrl, provider };
+}
+
 /**
  * 支付成功处理（真实渠道由回调触发；沙箱由 mock-pay 触发）。
  * 安全：必须传入发起方 userId —— 校验订单归属，越权一律 404(不泄露订单是否存在)。
@@ -55,8 +80,9 @@ export async function fulfillOrder(userId: string, orderId: string) {
       account_id: string;
       plan_id: string | null;
       plan_code: string;
+      amount_cents: string;
       status: string;
-    }>("SELECT id, account_id, plan_id, plan_code, status FROM orders WHERE id=$1", [id]);
+    }>("SELECT id, account_id, plan_id, plan_code, amount_cents, status FROM orders WHERE id=$1", [id]);
     const order = o.rows[0];
     // 越权防护：订单不存在 或 不属于当前账户 → 统一 404
     if (!order || String(order.account_id) !== String(account.id)) {
@@ -73,6 +99,17 @@ export async function fulfillOrder(userId: string, orderId: string) {
       return { alreadyProcessed: true };
     }
 
+    if (order.plan_code === "recharge") {
+      // 钱包充值：同事务内把金额加到余额（用于超量计费）
+      await client.query("UPDATE accounts SET balance_cents = balance_cents + $1 WHERE id = $2", [
+        Number(order.amount_cents),
+        order.account_id,
+      ]);
+      await client.query("COMMIT");
+      await addAudit(userId, "recharge", "order", String(orderId), { cents: Number(order.amount_cents) });
+      return { alreadyProcessed: false, recharge: true, amountCents: Number(order.amount_cents) };
+    }
+
     // 同事务内开通套餐：设置 plan + 到期日(+30 天) + 重置本周期已用
     await client.query(
       `UPDATE accounts
@@ -84,7 +121,7 @@ export async function fulfillOrder(userId: string, orderId: string) {
       [order.plan_id, order.account_id],
     );
     await client.query("COMMIT");
-    await addAudit(order.account_id, "purchase", "order", String(orderId), { plan: order.plan_code });
+    await addAudit(userId, "purchase", "order", String(orderId), { plan: order.plan_code });
     return { alreadyProcessed: false, plan: order.plan_code };
   } catch (e) {
     try {
@@ -105,6 +142,9 @@ export async function mySubscription(userId: string) {
     balanceCents: account.balance_cents,
     monthUsed: account.month_used,
     quotaTokens: account.plan?.quota_tokens ?? 0,
+    // 超量单价(元/token，0=不可超量)；前端可据此提示“超出后按量计费”
+    overagePricePerToken: Number(account.plan?.overage_price ?? 0),
+    autoRenew: account.auto_renew,
   };
 }
 

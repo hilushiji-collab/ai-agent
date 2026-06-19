@@ -17,6 +17,8 @@ export interface CurrentUser {
     fiveHour: QuotaWindow;
     week: QuotaWindow;
     month: QuotaWindow;
+    // 超量计费状态：月额度用尽后可按 pricePerToken 从钱包余额继续使用
+    overage?: { enabled: boolean; pricePerToken: number; balanceCents: number };
   };
 }
 

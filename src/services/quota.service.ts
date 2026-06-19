@@ -11,7 +11,7 @@
 import { redis } from "../infra/redis";
 import { config } from "../config";
 import { Errors } from "../errors";
-import { addMonthUsed, reserveMonthUsed } from "../repositories/account.repo";
+import { addMonthUsed, reserveMonthUsed, reserveOverage, adjustBalance } from "../repositories/account.repo";
 import { planLimits, type AccountWithPlan } from "./account.service";
 
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
@@ -52,11 +52,21 @@ export async function getQuotaStatus(acc: AccountWithPlan) {
       used: Number(acc.month_used),
       resetAt: new Date(acc.month_reset_at).toISOString(),
     },
+    // 超量计费状态：月额度用尽后可继续用、按 pricePerToken 从余额扣费。
+    overage: {
+      enabled: overageRate(acc) > 0,
+      pricePerToken: overageRate(acc),
+      balanceCents: Number(acc.balance_cents),
+    },
     plan: acc.plan ? { code: acc.plan.code, name: acc.plan.name } : null,
   };
 }
 
-/** 发送前校验：任一层超限即抛 402，并说明哪层、何时重置。 */
+/**
+ * 发送前校验：任一层超限即抛 402，并说明哪层、何时重置。
+ * 例外：本月额度用尽但具备超量条件(套餐可超量 + 钱包有余额)时不拦截，
+ *       交由 reserveQuota 精确地从余额预扣放行(避免预检与真实放行口径不一致)。
+ */
 export async function checkQuota(acc: AccountWithPlan) {
   if (!config.enforceQuota) return;
   const s = await getQuotaStatus(acc);
@@ -67,6 +77,7 @@ export async function checkQuota(acc: AccountWithPlan) {
   ];
   for (const [name, w] of checks) {
     if (w.limit > 0 && w.used >= w.limit) {
+      if (name === "本月" && overageAvailable(acc)) continue; // 月度可走超量 → 放行
       const t = new Date(w.resetAt);
       const hh = String(t.getHours()).padStart(2, "0");
       const mm = String(t.getMinutes()).padStart(2, "0");
@@ -106,6 +117,19 @@ export interface QuotaReservation {
   k5: string;
   kw: string;
   enforced: boolean;
+  // 超量计费（月额度用尽后从余额扣费的放行）。viaOverage=false 时下列字段无意义。
+  viaOverage: boolean;
+  overageEstTokens: number; // 本次预扣中“超出配额”的 token 数
+  overageReservedCents: number; // 已从余额预扣的金额(分)
+  overagePrice: number; // 该套餐超量单价(元/token)，对账时复用
+}
+
+/** 该账户是否具备超量条件（套餐允许超量 + 钱包有余额）。 */
+function overageRate(acc: AccountWithPlan): number {
+  return Number(acc.plan?.overage_price ?? 0);
+}
+function overageAvailable(acc: AccountWithPlan): boolean {
+  return overageRate(acc) > 0 && Number(acc.balance_cents) > 0;
 }
 
 /** 估算本次请求 token（保守上界，仅用于预扣；结束后按真实用量对账退还差额）。 */
@@ -129,7 +153,15 @@ function throwQuota(name: string, resetAtMs: number): never {
 export async function reserveQuota(acc: AccountWithPlan, estTokens: number): Promise<QuotaReservation> {
   const accountId = acc.id;
   const est = Math.max(1, Math.ceil(estTokens));
-  if (!config.enforceQuota) return { accountId, est, k5: "", kw: "", enforced: false };
+  const base = {
+    accountId,
+    est,
+    viaOverage: false,
+    overageEstTokens: 0,
+    overageReservedCents: 0,
+    overagePrice: overageRate(acc),
+  };
+  if (!config.enforceQuota) return { ...base, k5: "", kw: "", enforced: false };
 
   const now = Date.now();
   const w5 = fiveHourWindow(now);
@@ -153,15 +185,35 @@ export async function reserveQuota(acc: AccountWithPlan, estTokens: number): Pro
     await redis.incrby(k5, -est);
     throwQuota("本周", ww.resetAt);
   }
-  // 3) 本月窗：PG 条件原子预扣；失败则回滚两个 Redis 窗
+  // 3) 本月窗：PG 条件原子预扣；失败则尝试超量(从余额扣费)，仍不行才回滚两 Redis 窗并 402
   const ok = await reserveMonthUsed(accountId, est, lim.limitMonth);
   if (!ok) {
+    const rate = overageRate(acc);
+    if (rate > 0) {
+      const ov = await reserveOverage(accountId, est, lim.limitMonth, rate);
+      if (ov) {
+        // 超量放行：月用量已 +est（含超出配额部分），并已从余额预扣 reservedCents
+        return {
+          ...base,
+          k5,
+          kw,
+          enforced: true,
+          viaOverage: true,
+          overageEstTokens: ov.overageTokens,
+          overageReservedCents: ov.reservedCents,
+        };
+      }
+      // 余额不足以覆盖超量
+      await redis.incrby(kw, -est);
+      await redis.incrby(k5, -est);
+      throw Errors.paymentRequired("本月额度已用尽，钱包余额不足以继续超量使用（请充值或升级套餐）");
+    }
     await redis.incrby(kw, -est);
     await redis.incrby(k5, -est);
     throwQuota("本月", new Date(acc.month_reset_at).getTime());
   }
 
-  return { accountId, est, k5, kw, enforced: true };
+  return { ...base, k5, kw, enforced: true };
 }
 
 /**
@@ -171,6 +223,18 @@ export async function reserveQuota(acc: AccountWithPlan, estTokens: number): Pro
 export async function settleQuota(r: QuotaReservation, actualTokens: number): Promise<void> {
   if (!r.enforced) return;
   const actual = Math.max(0, Math.ceil(actualTokens));
+
+  // 超量请求：按真实用量重算超出配额的 token，对余额多退少补。
+  // 配额内消耗的部分 quotaPart 在预扣时已固定，真实超量 = max(0, 真实总量 - quotaPart)。
+  // 估算为保守上界，绝大多数情况真实<=预扣 → 退还差额；偶发真实>预扣则补扣。
+  if (r.viaOverage) {
+    const quotaPart = r.est - r.overageEstTokens;
+    const actualOverageTokens = Math.max(0, actual - quotaPart);
+    const actualOverageCents = Math.ceil(actualOverageTokens * r.overagePrice * 100);
+    const refund = r.overageReservedCents - actualOverageCents; // >0 退回钱包，<0 追扣
+    if (refund !== 0) await adjustBalance(r.accountId, refund);
+  }
+
   const delta = actual - r.est;
   if (delta === 0) return;
   await redis.incrby(r.k5, delta);

@@ -20,5 +20,6 @@ const common = {
 await build({ ...common, entryPoints: ["src/index.ts"], outfile: "dist/server.mjs" });
 await build({ ...common, entryPoints: ["migrations/run.ts"], outfile: "dist/migrate.mjs" });
 await build({ ...common, entryPoints: ["migrations/seed.ts"], outfile: "dist/seed.mjs" });
+await build({ ...common, entryPoints: ["scripts/cron.ts"], outfile: "dist/cron.mjs" });
 
-console.log("✅ 构建完成: dist/server.mjs, dist/migrate.mjs, dist/seed.mjs");
+console.log("✅ 构建完成: dist/server.mjs, dist/migrate.mjs, dist/seed.mjs, dist/cron.mjs");

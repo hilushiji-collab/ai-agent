@@ -3,6 +3,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { validateBody } from "../middleware/validate";
 import * as billing from "../services/billing.service";
+import * as renewal from "../services/renewal.service";
 import { listPlans } from "../services/account.service";
 import { getProvider } from "../services/payment/provider";
 import { config } from "../config";
@@ -27,6 +28,18 @@ billingRouter.get("/billing/orders", async (req, res) => {
 const orderSchema = z.object({ planCode: z.string().min(1), provider: z.string().optional() });
 billingRouter.post("/billing/orders", validateBody(orderSchema), async (req, res) => {
   res.status(201).json(await billing.createOrder(req.user!.uid, req.body.planCode, req.body.provider));
+});
+
+// 钱包充值下单（用于超量计费）：支付成功后金额进入 balance_cents
+const rechargeSchema = z.object({ amountCents: z.number().int().positive(), provider: z.string().optional() });
+billingRouter.post("/billing/recharge", validateBody(rechargeSchema), async (req, res) => {
+  res.status(201).json(await billing.createRechargeOrder(req.user!.uid, req.body.amountCents, req.body.provider));
+});
+
+// 自动续费开关（开启时若渠道支持会签约免密代扣；沙箱直接生效）
+const autoRenewSchema = z.object({ enabled: z.boolean(), planCode: z.string().optional() });
+billingRouter.post("/billing/auto-renew", validateBody(autoRenewSchema), async (req, res) => {
+  res.json(await renewal.setAutoRenew(req.user!.uid, req.body.enabled, req.body.planCode));
 });
 
 // 沙箱"模拟支付"：等价于真实渠道的支付完成回调，便于无商户号时演示全流程。

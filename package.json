@@ -14,6 +14,8 @@
     "seed": "tsx migrations/seed.ts",
     "seed:prod": "node dist/seed.mjs",
     "smoke": "bash examples/smoke.sh",
+    "cron": "tsx scripts/cron.ts",
+    "cron:prod": "node dist/cron.mjs",
     "test:system": "node tests/system-test.mjs"
   },
   "dependencies": {
