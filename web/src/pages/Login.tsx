@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Card, Form, Input, Button, Typography, message, Tabs } from "antd";
-import { UserOutlined, LockOutlined, RobotOutlined, MobileOutlined } from "@ant-design/icons";
+import { UserOutlined, LockOutlined, MobileOutlined } from "@ant-design/icons";
 import { useAuthStore } from "../store/auth.store";
 
 export function Login() {
@@ -11,6 +11,7 @@ export function Login() {
   const login = useAuthStore((s) => s.login);
   const register = useAuthStore((s) => s.register);
   const [loading, setLoading] = useState(false);
+  
   const [mode, setMode] = useState<"login" | "register">(sp.get("mode") === "register" ? "register" : "login");
 
   async function onFinish(v: any) {
@@ -35,7 +36,7 @@ export function Login() {
     <div className="login-bg">
       <Card style={{ width: 380, borderRadius: 16, boxShadow: "0 12px 40px rgba(0,0,0,.2)" }}>
         <div style={{ textAlign: "center", marginBottom: 16 }}>
-          <RobotOutlined style={{ fontSize: 40, color: "#009347" }} />
+          <img src="/image.png" alt="AI Agent" style={{ width: 56, height: 56, borderRadius: 12, objectFit: "cover" }} />
           <Typography.Title level={3} style={{ margin: "12px 0 0", color: "#00523d" }}>
             AI Agent 控制台
           </Typography.Title>

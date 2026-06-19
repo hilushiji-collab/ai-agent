@@ -10,7 +10,6 @@ import {
   BookOutlined,
   CrownOutlined,
   ApiOutlined,
-  RobotOutlined,
   LogoutOutlined,
   UserOutlined,
   DownOutlined,
@@ -54,9 +53,7 @@ export function ChatLayout() {
       >
         {/* 左：Logo（点击回对话） */}
         <Space style={{ cursor: "pointer" }} onClick={() => navigate("/chat")}>
-          <div style={{ width: 30, height: 30, borderRadius: 8, background: "linear-gradient(135deg,#009347,#00523d)", display: "grid", placeItems: "center" }}>
-            <RobotOutlined style={{ fontSize: 18, color: "#fff" }} />
-          </div>
+          <img src="/image.png" alt="AI Agent" style={{ width: 30, height: 30, borderRadius: 8, objectFit: "cover", display: "block" }} />
           <Typography.Text strong style={{ fontSize: 16, color: "#00523d" }}>AI Agent</Typography.Text>
         </Space>
 
