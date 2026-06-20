@@ -1,3 +1,4 @@
+/** 错误处理中间件：统一把业务错误转结构化响应，并提供 404 兜底，避免向用户泄露堆栈。 */
 import type { Request, Response, NextFunction } from "express";
 import { AppError } from "../errors";
 import { logger } from "../logger";

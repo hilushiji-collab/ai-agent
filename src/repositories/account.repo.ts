@@ -1,3 +1,9 @@
+/**
+ * 账户与套餐数据访问层（仅 SQL）：accounts/plans 表。
+ * 查询：getAccountByUser / getAccountById / listPlans，按用户设套餐 setAccountPlanByUser，建账户 createAccountForUser。
+ * 配额：resetMonthIfDue（月窗重置）/ addMonthUsed / reserveMonthUsed（原子预扣）/ reserveOverage（超量扣余额）。
+ * 计费与续费：adjustBalance（调余额）/ setAutoRenew / applyRenewal / findDueRenewals / findExpiringForReminder / markExpiryNotified。
+ */
 import { pool } from "../infra/db";
 
 export interface PlanRow {
@@ -105,6 +111,14 @@ export async function reserveOverage(
   limit: number,
   overagePrice: number,
 ): Promise<{ overageTokens: number; reservedCents: number } | null> {
+  // 参数：$1=accountId  $2=est(本次预扣token)  $3=limit(月配额)  $4=overagePrice(元/token)
+  // calc.overage_tokens = max(0, est - max(0, limit - month_used))
+  //   内层 max(0, limit - month_used) = 还剩多少免费配额（用满时为 0，不会变负）
+  //   外层 max(0, est - 剩余配额)      = 本次要花钱的超量 token（est 全落配额内时为 0）
+  // 应扣分 = CEIL(overage_tokens × 单价 × 100)；WHERE 里同一表达式做“余额够才扣”的原子守卫：
+  //   够 → 整条 UPDATE 生效（month_used+est、balance-应扣），返回 1 行；
+  //   不够 → 0 行命中、数据不动，函数返回 null（调用方据此抛 402）。
+  // 整体是单条语句，靠 PG 行锁保证并发下不会把余额扣穿（与 reserveMonthUsed 同源思路）。
   const r = await pool.query<{ overage_tokens: string; reserved_cents: string }>(
     `WITH calc AS (
        SELECT id,
@@ -175,8 +189,11 @@ export async function findExpiringForReminder(withinMs: number): Promise<DueAcco
       WHERE a.auto_renew = false
         AND p.price_cents > 0
         AND a.plan_expires_at IS NOT NULL
-        AND a.plan_expires_at > now()
-        AND a.plan_expires_at <= now() + ($1::bigint || ' milliseconds')::interval
+        AND a.plan_expires_at > now()                                       -- 尚未过期
+        AND a.plan_expires_at <= now() + ($1::bigint || ' milliseconds')::interval  -- 落在“到期前 N 天”窗口
+        -- 去重：本计费周期没提醒过才发。正常续费/换套餐时 expiry_notified_at 会被清空(见 applyRenewal)。
+        -- 第二个条件是兜底：若标记没清干净，但它早于“本期到期日-40天”，说明是上个周期(30天周期)留下的陈旧标记，
+        -- 视为本期未提醒、允许再发。(reminder 只在到期前几天触发，故同期标记必然 > 到期日-40天。)
         AND (a.expiry_notified_at IS NULL OR a.expiry_notified_at < a.plan_expires_at - interval '40 days')`,
     [Math.floor(withinMs)],
   );
@@ -191,6 +208,9 @@ export async function markExpiryNotified(accountId: string): Promise<void> {
 /** 续费成功：延长到期 +30 天、重置本周期用量、清空到期提醒标记。原子。 */
 export async function applyRenewal(accountId: string): Promise<void> {
   await pool.query(
+    // GREATEST(plan_expires_at, now())+30天：从“当前到期日”和“现在”里取较晚者再加 30 天——
+    //   未过期就提前续费 → 在原到期日上顺延(不丢已付天数)；已过期才续 → 从现在重新计 30 天。
+    // expiry_notified_at 清空：进入新周期，到期提醒可重新触发(配合 findExpiringForReminder 去重)。
     `UPDATE accounts
         SET plan_expires_at = GREATEST(plan_expires_at, now()) + interval '30 days',
             month_used = 0,

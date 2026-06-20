@@ -1,3 +1,4 @@
+/** Agent 工具：获取当前日期与时间（ISO 格式），供模型回答“现在几点/今天日期”。 */
 import type { Tool } from "../types";
 
 export const timeTool: Tool = {

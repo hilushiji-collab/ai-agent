@@ -1,3 +1,4 @@
+/** PostgreSQL 基础设施：创建全局连接池，并提供健康检查与优雅关闭。 */
 import pg from "pg";
 import { config } from "../config";
 

@@ -1,3 +1,9 @@
+/**
+ * RAG 知识库数据访问层（仅 SQL）：knowledge_bases/documents/chunks 表。
+ * 知识库：createKb / listKb / getOwnedKb（校验属主）/ countKb / deleteKb。
+ * 文档：createDocument / setDocStatus（处理状态/分块数/错误）/ listDocuments。
+ * 向量：insertChunk（写入分块向量）/ search（按账户+知识库隔离的向量 top-k 检索）。
+ */
 import { pool } from "../infra/db";
 import { vecToSql } from "../services/rag/embedding";
 

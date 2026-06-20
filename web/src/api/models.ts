@@ -1,3 +1,4 @@
+/** 模型相关后端接口封装：拉取已启用模型列表（供用户切换）。 */
 import { api } from "./client";
 import type { ModelOption } from "../types";
 

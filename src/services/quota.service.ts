@@ -224,13 +224,21 @@ export async function settleQuota(r: QuotaReservation, actualTokens: number): Pr
   if (!r.enforced) return;
   const actual = Math.max(0, Math.ceil(actualTokens));
 
-  // 超量请求：按真实用量重算超出配额的 token，对余额多退少补。
-  // 配额内消耗的部分 quotaPart 在预扣时已固定，真实超量 = max(0, 真实总量 - quotaPart)。
-  // 估算为保守上界，绝大多数情况真实<=预扣 → 退还差额；偶发真实>预扣则补扣。
+  // 超量请求：按真实用量重算超出配额的 token，对钱包余额多退少补。
+  //
+  // 关键概念：一次请求的 est(估算) 由两段组成 —— 落在剩余配额内的 quotaPart（免费），
+  // 和超出配额、要花钱的 overageEstTokens。预扣时已按 overageEstTokens 从余额扣了钱。
+  // quotaPart 在预扣那一刻就定死了（= est - overageEstTokens），不随真实用量变。
+  // 所以真实花钱的超量 = max(0, 真实总token - quotaPart)，据此重算应扣金额、与预扣多退少补。
+  //
+  // 举例：剩余配额 100，est=300（→ quotaPart=100, overageEstTokens=200），单价 0.0001 元/token
+  //   预扣：200token × 0.0001 × 100 = 2 分（overageReservedCents）
+  //   真实只用了 150 → 真实超量 = 150-100 = 50token → 应扣 ceil(50×0.0001×100)=1 分
+  //   refund = 2 - 1 = +1 分 → 退回钱包。（estimateTokens 是保守上界，故绝大多数是退、极少补）
   if (r.viaOverage) {
-    const quotaPart = r.est - r.overageEstTokens;
-    const actualOverageTokens = Math.max(0, actual - quotaPart);
-    const actualOverageCents = Math.ceil(actualOverageTokens * r.overagePrice * 100);
+    const quotaPart = r.est - r.overageEstTokens; // 预扣时定死的“免费配额段”
+    const actualOverageTokens = Math.max(0, actual - quotaPart); // 真实落在收费段的 token
+    const actualOverageCents = Math.ceil(actualOverageTokens * r.overagePrice * 100); // 元/token×100=分，向上取整
     const refund = r.overageReservedCents - actualOverageCents; // >0 退回钱包，<0 追扣
     if (refund !== 0) await adjustBalance(r.accountId, refund);
   }

@@ -1,3 +1,4 @@
+/** Redis 基础设施：创建全局单例客户端（上下文缓存、限流），并提供健康检查与关闭。 */
 import Redis from "ioredis";
 import { config } from "../config";
 

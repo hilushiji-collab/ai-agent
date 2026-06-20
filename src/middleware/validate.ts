@@ -1,3 +1,4 @@
+/** 请求校验中间件：用 zod schema 校验请求体，通过后把解析结果（含默认值/类型）写回 req.body。 */
 import type { Request, Response, NextFunction } from "express";
 import type { ZodTypeAny } from "zod";
 import { Errors } from "../errors";

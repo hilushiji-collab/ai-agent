@@ -1,3 +1,8 @@
+/**
+ * 消息数据访问层（仅 SQL）：messages 表。
+ * addMessage / getMessage / listMessages，updateMessageContent（编辑后重发）。
+ * deleteMessagesAfter（重发时截断后续）/ listRecentForContext（取最近 N 条 user/assistant 文本喂给模型）。
+ */
 import { pool } from "../infra/db";
 import type { ChatMessage, Role, ToolCall } from "../types";
 

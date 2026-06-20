@@ -1,3 +1,4 @@
+/** API Key 相关后端接口封装：列表/创建（返回一次性明文 key）/吊销。 */
 import { api } from "./client";
 
 export interface ApiKey {

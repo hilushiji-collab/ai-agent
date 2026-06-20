@@ -1,3 +1,8 @@
+/**
+ * 会话数据访问层（仅 SQL）：conversations 表。
+ * createConversation / getConversation / deleteConversation，listConversations（按用户隔离分页）。
+ * touchConversation（刷新 updated_at）/ setConversationModel（记录当前模型）/ maybeSetTitle（首条消息自动取标题）。
+ */
 import { pool } from "../infra/db";
 
 export interface ConversationRow {

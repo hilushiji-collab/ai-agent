@@ -1,3 +1,9 @@
+/**
+ * 用户数据访问层（仅 SQL）：users 表。
+ * 查询：findByUsername / findByLogin（用户名或手机号）/ findByPhone / findById / listUsers（分页，联套餐）。
+ * 写入：createUser / createPhoneUser / updateUser（白名单字段）/ setPassword / rechargeMonth（重置月用量）/ deleteUser。
+ * 鉴权与约束：getTokenVersion / bumpTokenVersion（吊销已签发 JWT）/ countActiveAdmins。映射：toApiUser（脱敏，剔除 password_hash）。
+ */
 import { pool } from "../infra/db";
 
 export interface UserRow {

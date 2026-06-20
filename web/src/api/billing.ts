@@ -1,3 +1,4 @@
+/** 计费相关后端接口封装：套餐/订阅/订单/下单支付/钱包充值/自动续费。 */
 import { api } from "./client";
 
 export interface Plan {

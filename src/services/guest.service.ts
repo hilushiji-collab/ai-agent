@@ -14,10 +14,12 @@ import { SYSTEM_PROMPT } from "./context";
 import { recordUsage } from "../repositories/usage.repo";
 import { Errors } from "../errors";
 
-// 总量制：每个 IP 永久计数(不带日期、不设过期)，用完需注册订阅
-const guestKey = (ip: string) => `guest:${ip}`;
+// 每日制：每个 IP 每天计数(key 带日期、当日过期)，次日自动重置。与 GUEST_DAILY_LIMIT 命名一致。
+const guestKey = (ip: string) => `guest:${ip}:${new Date().toISOString().slice(0, 10)}`;
+// 旧实现（总量制：每个 IP 永久计数，不带日期、不设过期，用完需注册订阅）：
+// const guestKey = (ip: string) => `guest:${ip}`;
 
-/** 游客剩余试用次数（总量制）。 */
+/** 游客剩余试用次数（每日制，次日重置）。 */
 export async function guestQuota(ip: string) {
   const used = Number((await redis.get(guestKey(ip))) ?? 0);
   return { limit: config.guestDailyLimit, used, remaining: Math.max(0, config.guestDailyLimit - used) };

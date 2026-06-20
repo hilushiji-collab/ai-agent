@@ -1,3 +1,4 @@
+/** Agent 工具：查询指定城市的当前天气（v1 为演示用 mock 数据，后续可接真实 API）。 */
 import type { Tool } from "../types";
 
 // v1 用 mock 假数据；后续可替换为真实天气 API。

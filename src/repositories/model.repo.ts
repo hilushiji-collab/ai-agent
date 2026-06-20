@@ -1,3 +1,8 @@
+/**
+ * 模型数据访问层（仅 SQL）：models 表。
+ * listModels / findByName / createModel / updateModel / deleteModel / countEnabled（启用数，用于约束）。
+ * 密钥相关（纯函数，不查库）：decryptModelKey（信封解密出明文）/ modelHasKey（是否配密钥）/ toApiModel（前端脱敏映射，不暴露密钥）。
+ */
 import { pool } from "../infra/db";
 import { encryptSecret, decryptSecret } from "../utils/crypto";
 

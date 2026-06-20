@@ -1,3 +1,4 @@
+/** 前端应用入口：挂载 React 根，注入 antd 主题与中文语言包后渲染 <App>。 */
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { ConfigProvider } from "antd";

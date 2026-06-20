@@ -1,3 +1,8 @@
+/**
+ * 订单数据访问层（仅 SQL）：orders 表。
+ * createOrder / getOrder / listOrdersByAccount，setProviderTxn（回填渠道流水号）。
+ * markPaidIfPending（幂等置已支付，防回调重复入账）/ markFailedIfPending（幂等置失败）/ revenueStats（营收统计）。
+ */
 import { pool } from "../infra/db";
 
 export interface OrderRow {

@@ -1,3 +1,7 @@
+/**
+ * 审计日志数据访问层（仅 SQL）：audit_logs 表。
+ * addAudit（记一条管理写操作）/ listAudit（分页查询，联 users 取操作人名）。
+ */
 import { pool } from "../infra/db";
 
 /** 记一条审计日志（管理写操作可追责）。 */

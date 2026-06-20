@@ -1,3 +1,4 @@
+/** 会话相关后端接口封装：列表/创建/取详情(含消息)/删除。 */
 import { api } from "./client";
 import type { Conversation, Message } from "../types";
 

@@ -1,3 +1,4 @@
+/** SSE/流式工具：客户端断开时主动取消上游 LLM 调用，避免空烧 token，供对话流式输出复用。 */
 import type { Response } from "express";
 
 /**

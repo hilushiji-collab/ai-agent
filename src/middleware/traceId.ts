@@ -1,3 +1,4 @@
+/** traceId 中间件：为每个请求注入唯一 traceId，贯穿日志并回写响应头，便于排查。 */
 import type { Request, Response, NextFunction } from "express";
 import { randomUUID } from "node:crypto";
 

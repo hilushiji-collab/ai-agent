@@ -1,3 +1,4 @@
+/** RAG 知识库相关后端接口封装：知识库增删查/文档列表/文档入库。 */
 import { api } from "./client";
 
 export interface Kb {

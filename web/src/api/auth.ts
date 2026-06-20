@@ -1,3 +1,4 @@
+/** 认证相关后端接口封装：登录/注册/获取当前用户/改密/导出数据/注销账号。 */
 import { api } from "./client";
 import { md5 } from "../utils/md5";
 import type { CurrentUser } from "../types";

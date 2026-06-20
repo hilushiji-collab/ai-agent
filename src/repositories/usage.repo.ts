@@ -1,3 +1,8 @@
+/**
+ * 用量数据访问层（仅 SQL）：usage_logs 表。
+ * recordUsage（记一次模型调用的 token 消耗，带 user/account 维度）。
+ * getAdminUsage（超管看板，按 day/user/model 聚合 + 费用估算）/ getUsage（用户用量，按 day/conversation/skill 聚合）。
+ */
 import { pool } from "../infra/db";
 import type { Usage } from "../types";
 

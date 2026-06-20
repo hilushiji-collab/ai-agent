@@ -1,3 +1,7 @@
+/**
+ * Agent 工具：联网搜索与网页抓取。
+ * web_search 优先 Serper、失败回退 DuckDuckGo；fetch_url 抓取并提取网页正文。
+ */
 import type { Tool } from "../types";
 import { config } from "../config";
 import { logger } from "../logger";

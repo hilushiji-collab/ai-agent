@@ -1,3 +1,4 @@
+/** Agent 工具：计算器，用安全表达式解析库（非 eval）求值数学表达式并返回结果。 */
 import { Parser } from "expr-eval";
 import type { Tool } from "../types";
 

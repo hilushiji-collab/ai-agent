@@ -1,3 +1,8 @@
+/**
+ * API Key 数据访问层（仅 SQL）：api_keys 表。
+ * createApiKey（创建）/ listApiKeys（按账户列出）/ revokeApiKey（吊销）。
+ * resolveByHash（按密钥哈希解析到有效用户，供鉴权）/ touchApiKey（更新最后使用时间）。
+ */
 import { pool } from "../infra/db";
 
 export interface ApiKeyRow {

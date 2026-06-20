@@ -1,3 +1,4 @@
+/** 限流中间件：基于 Redis 固定窗口，按 IP 每分钟限制请求数，超限返回 429，防滥用。 */
 import type { Request, Response, NextFunction } from "express";
 import { redis } from "../infra/redis";
 import { config } from "../config";
