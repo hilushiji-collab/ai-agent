@@ -4,7 +4,7 @@
  */
 import { tokenStore } from "../utils/tokenStore";
 
-const BASE = import.meta.env.VITE_API_BASE || "/api";
+const BASE = import.meta.env.VITE_API_BASE || "/api/v1";
 
 export interface StreamHandlers {
   onDelta: (text: string) => void;
@@ -82,7 +82,7 @@ export function agentStream(convId: string, body: { content: string; model?: str
   const ctrl = new AbortController();
   (async () => {
     try {
-      const res = await fetch(`${import.meta.env.VITE_API_BASE || "/api"}/conversations/${convId}/agent/stream`, {
+      const res = await fetch(`${import.meta.env.VITE_API_BASE || "/api/v1"}/conversations/${convId}/agent/stream`, {
         method: "POST",
         signal: ctrl.signal,
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenStore.load()}` },

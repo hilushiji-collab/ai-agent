@@ -1,6 +1,6 @@
 /**
  * axios 实例 + 拦截器。
- * 前后端分离：baseURL 取自 VITE_API_BASE；开发期为空 → 用 /api 走 Vite proxy。
+ * 前后端分离：baseURL 取自 VITE_API_BASE；开发期为空 → 用 /api/v1 走 Vite proxy。
  */
 import axios from "axios";
 import { message } from "antd";
@@ -8,7 +8,7 @@ import { tokenStore } from "../utils/tokenStore";
 import type { ApiError } from "../types";
 
 export const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE || "/api",
+  baseURL: import.meta.env.VITE_API_BASE || "/api/v1",
   timeout: 60000,
 });
 

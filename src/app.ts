@@ -78,29 +78,29 @@ export function createApp() {
   app.use("/", healthRouter);
 
   // API 统一限流（含登录 → 防暴力破解）
-  app.use("/api", rateLimit);
+  app.use("/api/v1", rateLimit);
 
   // 公开：认证(login/register/me等内部自带 requireAuth) + 游客试用
-  app.use("/api", authRouter);
-  app.use("/api", guestRouter);
+  app.use("/api/v1", authRouter);
+  app.use("/api/v1", guestRouter);
 
   // 对话/Agent/会话/抽取：接受 JWT 或 API Key(可程序化调用)
-  app.use("/api", requireUser, conversationsRouter);
-  app.use("/api", requireUser, chatRouter);
-  app.use("/api", requireUser, agentRouter);
-  app.use("/api", requireUser, extractRouter);
+  app.use("/api/v1", requireUser, conversationsRouter);
+  app.use("/api/v1", requireUser, chatRouter);
+  app.use("/api/v1", requireUser, agentRouter);
+  app.use("/api/v1", requireUser, extractRouter);
 
   // 其余：仅 JWT 登录
-  app.use("/api", requireAuth, modelsRouter);
-  app.use("/api", requireAuth, billingRouter);
-  app.use("/api", requireAuth, ragRouter);
-  app.use("/api", requireAuth, apiKeysRouter);
+  app.use("/api/v1", requireAuth, modelsRouter);
+  app.use("/api/v1", requireAuth, billingRouter);
+  app.use("/api/v1", requireAuth, ragRouter);
+  app.use("/api/v1", requireAuth, apiKeysRouter);
 
   // 后台：需登录 + 超级管理员
-  app.use("/api/admin", requireAuth, requireRole("superadmin"), adminUsersRouter);
-  app.use("/api/admin", requireAuth, requireRole("superadmin"), adminModelsRouter);
-  app.use("/api/admin", requireAuth, requireRole("superadmin"), adminUsageRouter);
-  app.use("/api/admin", requireAuth, requireRole("superadmin"), adminBillingRouter);
+  app.use("/api/v1/admin", requireAuth, requireRole("superadmin"), adminUsersRouter);
+  app.use("/api/v1/admin", requireAuth, requireRole("superadmin"), adminModelsRouter);
+  app.use("/api/v1/admin", requireAuth, requireRole("superadmin"), adminUsageRouter);
+  app.use("/api/v1/admin", requireAuth, requireRole("superadmin"), adminBillingRouter);
 
   // 静态资源（保留旧的最简测试页）
   app.use(express.static("public"));

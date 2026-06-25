@@ -190,18 +190,18 @@ cd web && npm install && npm run dev    # http://localhost:5173
 
 | 域 | 端点 |
 |---|---|
-| 认证 | `POST /api/auth/login`(login=用户名或手机号) `POST /api/auth/register`(phone) `GET /api/auth/me` `POST /api/auth/password` `POST /api/auth/logout` `POST /api/auth/logout-all` |
-| 游客 | `GET /api/guest/quota` `POST /api/guest/chat/stream`（公开，无需登录） |
-| GDPR | `GET /api/auth/export` `POST /api/auth/delete-account` |
-| API Key | `GET/POST /api/apikeys` `DELETE /api/apikeys/:id` |
-| 模型 | `GET /api/models`（启用列表，供切换） |
-| 会话 | `GET/POST /api/conversations` `GET/DELETE /api/conversations/:id` |
-| 对话 | `POST /api/conversations/:id/messages[/stream]` `POST .../messages/:mid/resend/stream` |
-| Agent | `POST /api/conversations/:id/agent` |
-| 抽取 | `POST /api/extract` |
-| 计费 | `GET /api/billing/{plans,subscription,orders}` `POST /api/billing/orders` `POST /api/billing/orders/:id/mock-pay` `POST /api/billing/recharge`(钱包充值) `POST /api/billing/auto-renew`(自动续费开关) |
-| 知识库 | `GET/POST /api/kb` `DELETE /api/kb/:id` `GET/POST /api/kb/:id/documents` |
-| 后台 | `/api/admin/{users,models,usage,revenue,plans,audit}` `POST /api/admin/billing/{run-renewals,run-reminders}`（需超管） |
+| 认证 | `POST /api/v1/auth/login`(login=用户名或手机号) `POST /api/v1/auth/register`(phone) `GET /api/v1/auth/me` `POST /api/v1/auth/password` `POST /api/v1/auth/logout` `POST /api/v1/auth/logout-all` |
+| 游客 | `GET /api/v1/guest/quota` `POST /api/v1/guest/chat/stream`（公开，无需登录） |
+| GDPR | `GET /api/v1/auth/export` `POST /api/v1/auth/delete-account` |
+| API Key | `GET/POST /api/v1/apikeys` `DELETE /api/v1/apikeys/:id` |
+| 模型 | `GET /api/v1/models`（启用列表，供切换） |
+| 会话 | `GET/POST /api/v1/conversations` `GET/DELETE /api/v1/conversations/:id` |
+| 对话 | `POST /api/v1/conversations/:id/messages[/stream]` `POST .../messages/:mid/resend/stream` |
+| Agent | `POST /api/v1/conversations/:id/agent` |
+| 抽取 | `POST /api/v1/extract` |
+| 计费 | `GET /api/v1/billing/{plans,subscription,orders}` `POST /api/v1/billing/orders` `POST /api/v1/billing/orders/:id/mock-pay` `POST /api/v1/billing/recharge`(钱包充值) `POST /api/v1/billing/auto-renew`(自动续费开关) |
+| 知识库 | `GET/POST /api/v1/kb` `DELETE /api/v1/kb/:id` `GET/POST /api/v1/kb/:id/documents` |
+| 后台 | `/api/v1/admin/{users,models,usage,revenue,plans,audit}` `POST /api/v1/admin/billing/{run-renewals,run-reminders}`（需超管） |
 | 运维 | `GET /health` `GET /metrics`；定时任务 `npm run cron {renewals\|reminders\|all}`（生产 `cron:prod`，配 crontab/CronJob） |
 
 > 对话/会话/Agent/抽取接口接受 **JWT 或 API Key**；其余接口仅 JWT。
@@ -242,6 +242,46 @@ docker-compose -f docker-compose.prod.yml up -d --build
 IMAGE=ghcr.io/<owner>/<repo>:latest docker-compose -f docker-compose.deploy.yml up -d
 ```
 app 容器启动自动迁移+种子。对外入口 `http://<host>:8090`。
+
+### 阿里云镜像：前后端分离打包推送
+
+前后端各打**独立镜像**推到阿里云容器镜像服务（个人版）。一键脚本 `scripts/build-push-aliyun.sh`：
+
+```bash
+# 1) 首次配置登录凭据（已登录过会自动跳过）
+export ALIYUN_CR_USER="阿里云账号/RAM子账号"
+export ALIYUN_CR_PASSWORD="容器镜像服务访问凭证密码"
+
+# 2) 一键打两个镜像（默认 tag：api1.0 / web1.0）
+./scripts/build-push-aliyun.sh                # 前后端都打
+./scripts/build-push-aliyun.sh --only api     # 只打后端
+./scripts/build-push-aliyun.sh api1.1 web1.1  # 自定义 tag
+```
+
+产物：
+
+| 镜像 | 地址 | 说明 |
+|---|---|---|
+| 后端 | `…/qzcloud-lsj/aichat:api1.0` | Node 服务，`EXPOSE 3000` |
+| 前端 | `…/qzcloud-lsj/aichat:web1.0` | nginx 托管 SPA + 同域反代 `/api/v1` |
+
+> **架构**：脚本默认交叉构建 `linux/amd64`（Mac arm64 → 服务器 amd64 必须如此，否则起不来）。服务器是 ARM 机型则加 `--platform linux/arm64`。
+
+**两个"本地能跑、Docker 必挂"的坑（已修，记此备忘）：**
+1. `Dockerfile` 须 `COPY scripts ./scripts` —— esbuild 要打包 `scripts/cron.ts`，漏拷则容器内找不到入口报错。
+2. `web/package.json` 须显式声明 `@types/node` —— `vite.config.ts` 用了 `node:path`/`__dirname`，干净环境 `tsc` 缺类型声明会失败。
+
+### 前端同域反代（无需 CORS）
+
+前端 axios 默认走相对路径 `/api/v1`（`VITE_API_BASE` 为空时），由**前端镜像自带的 nginx**（`web/nginx.conf`）反代到后端容器，浏览器视角同域：
+
+- 保留 `/api/v1` 前缀转发（后端路由就挂在 `/api/v1` 下，**不做 rewrite**）。
+- 关闭 buffering + 长超时，适配 `agent/stream` 的 **SSE 流式**接口。
+- 后端默认指向 docker 网络里的服务名 `aichat-api:3000`，按你的 compose service 名对齐即可。
+
+> 若前端要直连后端独立域名（跨域走 CORS），构建时传 `--build-arg VITE_API_BASE=https://api.你的域名` 重打前端镜像即可，此时不依赖上面的 nginx 反代。
+
+> **接口已版本化**：所有业务路由统一挂在 `/api/v1` 前缀下（前端默认值、后端挂载、nginx location 三处一致），便于日后并存 `/api/v2`。
 
 ---
 

@@ -1,5 +1,5 @@
 /** 游客试用 API（无需登录）。 */
-const BASE = import.meta.env.VITE_API_BASE || "/api";
+const BASE = import.meta.env.VITE_API_BASE || "/api/v1";
 
 export interface GuestQuota {
   limit: number;
