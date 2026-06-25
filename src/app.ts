@@ -53,7 +53,9 @@ export function createApp() {
     }),
   );
 
-  app.use(express.json());
+  // 30mb：容纳图像识别(多模态)的 base64 图片(单图≤5MB×4，base64 膨胀~1.37×)。
+  // 默认仅 100KB，会让带图请求在进路由前就 413/500。
+  app.use(express.json({ limit: "30mb" }));
   app.use(traceId);
 
   // 监控：统计每个请求的次数与耗时

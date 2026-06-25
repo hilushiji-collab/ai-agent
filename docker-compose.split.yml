@@ -50,6 +50,11 @@ services:
       ENFORCE_QUOTA: "true"
       MODERATION_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # 豆包·视觉（火山方舟）：填了 .env 即在容器启动 seed 时把豆包模型加密入库（幂等）
+      ARK_API_KEY: ${ARK_API_KEY:-}
+      DOUBAO_VISION_ENDPOINT: ${DOUBAO_VISION_ENDPOINT:-}
+      DOUBAO_BASE_URL: ${DOUBAO_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+      DOUBAO_VISION_ALIAS: ${DOUBAO_VISION_ALIAS:-豆包·视觉(Doubao-Seed)}
     expose: ["3000"]
 
   aichat-web:

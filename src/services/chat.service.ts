@@ -20,6 +20,7 @@ import { checkQuota, reserveQuota, settleQuota, estimateTokens } from "./quota.s
 import { resolveModel } from "./model.service";
 import { loadAccount, assertModelAllowed } from "./account.service";
 import { moderate, pipeModeratedStream, BLOCKED_OUTPUT_MESSAGE } from "./moderation";
+import { buildUserContent, estimateImageTokens } from "./vision";
 import { retrieveContext } from "./rag";
 import { abortOnClientClose } from "../utils/sse";
 import { Errors } from "../errors";
@@ -32,28 +33,30 @@ export async function sendMessage(
   content: string,
   reqModel?: string,
   knowledgeBaseId?: string,
+  images?: string[],
 ) {
   const conv = await ensureOwned(userId, conversationId);
   const account = await loadAccount(userId);
   await checkQuota(account); // 套餐三层额度预检（任一超限抛 402）
 
-  // 输入审核（fail-closed）：违规直接拦截，不进入模型
+  // 输入审核（fail-closed）：违规直接拦截，不进入模型（图片仅审文字部分）
   const inMod = await moderate(content, "input", { userId, conversationId });
   if (!inMod.ok) throw Errors.contentBlocked();
 
   const provider = await resolveModel(reqModel, conv.model); // {name, baseUrl, apiKey}
   assertModelAllowed(account, provider.name); // 套餐功能门控(F-B2)
 
-  const messages = withSystem(await loadHistory(conversationId));
+  const messages: any[] = withSystem(await loadHistory(conversationId));
   // RAG：挂载知识库时检索并注入上下文
   if (knowledgeBaseId) {
     const ctx = await retrieveContext(account.id, knowledgeBaseId, content);
     if (ctx) messages.push({ role: "system", content: ctx.contextText });
   }
-  messages.push({ role: "user", content });
+  // 图像识别：有图 → 当轮拼图文数组(vision)；无图 → 纯文本(零回归)
+  messages.push({ role: "user", content: buildUserContent(content, images) });
 
-  // 原子预扣额度(关闭并发竞态)；结束后按真实 token 对账
-  const reservation = await reserveQuota(account, estimateTokens(messages));
+  // 原子预扣额度(关闭并发竞态)；结束后按真实 token 对账（图片按估值加扣）
+  const reservation = await reserveQuota(account, estimateTokens(messages) + estimateImageTokens(images));
   let actualTokens = 0;
   try {
     const resp = await chat({ messages, model: provider.name, baseUrl: provider.baseUrl, apiKey: provider.apiKey });
@@ -90,12 +93,13 @@ export async function streamMessage(
   reqModel: string | undefined,
   res: Response,
   knowledgeBaseId?: string,
+  images?: string[],
 ) {
   const conv = await ensureOwned(userId, conversationId);
   const account = await loadAccount(userId);
   await checkQuota(account);
 
-  // 输入审核（在 writeHead 之前，便于以普通 JSON 返回 400）
+  // 输入审核（在 writeHead 之前，便于以普通 JSON 返回 400；图片仅审文字部分）
   const inMod = await moderate(content, "input", { userId, conversationId });
   if (!inMod.ok) throw Errors.contentBlocked();
 
@@ -109,13 +113,15 @@ export async function streamMessage(
     ragContext = ctx?.contextText ?? null;
   }
 
-  const messages = withSystem(await loadHistory(conversationId));
+  const messages: any[] = withSystem(await loadHistory(conversationId));
   if (ragContext) messages.push({ role: "system", content: ragContext });
-  messages.push({ role: "user", content });
+  // 图像识别：有图 → 当轮拼图文数组(vision，校验在 writeHead 之前可干净 400)；无图 → 纯文本
+  messages.push({ role: "user", content: buildUserContent(content, images) });
 
-  // 原子预扣额度——放在 writeHead 之前，超限可干净返回 402(而非污染已开始的 SSE)
-  const reservation = await reserveQuota(account, estimateTokens(messages));
-  const inputTokensEst = estimateTokens(messages, 0); // 仅输入(上游一旦处理即计 prompt)
+  // 原子预扣额度——放在 writeHead 之前，超限可干净返回 402(而非污染已开始的 SSE)；图片按估值加扣
+  const imageTokens = estimateImageTokens(images);
+  const reservation = await reserveQuota(account, estimateTokens(messages) + imageTokens);
+  const inputTokensEst = estimateTokens(messages, 0) + imageTokens; // 仅输入(上游一旦处理即计 prompt)
 
   res.writeHead(200, {
     "Content-Type": "text/event-stream",

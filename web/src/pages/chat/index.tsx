@@ -9,7 +9,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Button, Input, List, Select, Segmented, Space, Popconfirm, Empty, Typography, message as antdMsg } from "antd";
-import { PlusOutlined, DeleteOutlined, SendOutlined, StopOutlined, RobotOutlined } from "@ant-design/icons";
+import { PlusOutlined, DeleteOutlined, SendOutlined, StopOutlined, RobotOutlined, PictureOutlined, CloseCircleFilled } from "@ant-design/icons";
 import * as convApi from "../../api/conversations";
 import { listEnabledModels } from "../../api/models";
 import { rag, type Kb } from "../../api/rag";
@@ -45,8 +45,11 @@ function LoggedInChat() {
   const [mode, setMode] = useState<"chat" | "agent">("chat"); // 对话 / Agent
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const [images, setImages] = useState<string[]>([]); // 图像识别：待发送图片(base64 data URL，仅当轮、不持久化)
+  const imgInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<null | (() => void)>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const justCreatedRef = useRef<string | null>(null); // 本地刚自动新建的会话 id（用于跳过自动拉取，避免清空乐观消息）
 
   useEffect(() => {
     convApi.listConversations().then((r) => setConvs(r.items)).catch(() => {});
@@ -60,7 +63,13 @@ function LoggedInChat() {
   }, []);
 
   useEffect(() => {
-    if (activeId) loadMessages(activeId);
+    if (!activeId) return;
+    // 本地刚自动新建的会话：消息已乐观渲染，跳过这次拉取，避免空列表覆盖掉乐观消息（竞态）
+    if (justCreatedRef.current === activeId) {
+      justCreatedRef.current = null;
+      return;
+    }
+    loadMessages(activeId);
   }, [activeId]);
 
   useEffect(() => {
@@ -92,8 +101,18 @@ function LoggedInChat() {
     }
   }
 
-  /** 流式回填到"最后一条 assistant 占位消息"。 */
-  function streamHandlers(): StreamHandlers {
+  /** 拉取会话列表（同步标题/排序）。新建会话后用它显示后端按首条消息生成的标题。 */
+  function refreshConvList() {
+    convApi.listConversations().then((r) => setConvs(r.items)).catch(() => {});
+  }
+
+  /**
+   * 流式回填到"最后一条 assistant 占位消息"。
+   * @param convId 目标会话（缺省用 activeId；自动新建时 activeId 尚未同步，需显式传入）
+   * @param isNew  本轮是否自动新建了会话（是则结束后刷新列表以显示自动标题）
+   */
+  function streamHandlers(convId?: string, isNew = false): StreamHandlers {
+    const cid = convId ?? activeId ?? undefined;
     return {
       onDelta: (text) =>
         setMessages((prev) => {
@@ -104,25 +123,57 @@ function LoggedInChat() {
         }),
       onDone: () => {
         setStreaming(false);
-        if (activeId) loadMessages(activeId); // 同步真实 id
+        if (cid) loadMessages(cid); // 同步真实 id
+        if (isNew) refreshConvList(); // 显示后端生成的标题
         refreshMe().catch(() => {}); // 刷新额度
       },
       onError: (err) => {
         setStreaming(false);
         antdMsg.error(err.message || "生成失败");
-        if (activeId) loadMessages(activeId);
+        if (cid) loadMessages(cid);
       },
     };
   }
 
-  function handleSend() {
-    if (!input.trim()) return;
-    if (!activeId) {
-      antdMsg.info("请先新建或选择一个会话");
-      return;
+  /** 选图 → 读为 base64 data URL（仅当轮，不上传任何存储）。 */
+  function onPickImages(files: FileList | null) {
+    if (!files) return;
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith("image/")) continue;
+      if (f.size > 5 * 1024 * 1024) {
+        antdMsg.error("单张图片不超过 5MB");
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () =>
+        setImages((prev) => (prev.length >= 4 ? prev : [...prev, reader.result as string]));
+      reader.readAsDataURL(f);
     }
-    const content = input.trim();
+  }
+
+  async function handleSend() {
+    if (!input.trim() && images.length === 0) return;
+    // 未选中会话 → 自动新建一个，再发送；标题由后端按首条消息(content)自动生成
+    let convId = activeId;
+    let isNew = false;
+    if (!convId) {
+      try {
+        const c = await convApi.createConversation();
+        justCreatedRef.current = c.id; // 跳过 activeId 副作用里的拉取，避免清空下面的乐观消息
+        setConvs((prev) => [c, ...prev]);
+        setActiveId(c.id);
+        setMessages([]);
+        convId = c.id;
+        isNew = true;
+      } catch {
+        antdMsg.error("创建会话失败，请重试");
+        return;
+      }
+    }
+    const content = input.trim() || "请描述这张图片"; // 仅传图时给个默认问题
+    const imgs = images; // 本轮要发送的图片(发完即清空)
     setInput("");
+    setImages([]);
     setMessages((prev) => [
       ...prev,
       { id: `tmp-u-${Date.now()}`, role: "user", content, createdAt: "" },
@@ -139,7 +190,7 @@ function LoggedInChat() {
           return n;
         });
       abortRef.current = agentStream(
-        activeId,
+        convId,
         { content, model },
         {
           onStep: (s) => patchLast((m) => ({ ...m, steps: [...(m.steps || []), { tool: s.tool, args: s.args, status: "running" }] })),
@@ -158,6 +209,7 @@ function LoggedInChat() {
           onDelta: (text) => patchLast((m) => ({ ...m, content: (m.content || "") + text })),
           onDone: () => {
             setStreaming(false);
+            if (isNew) refreshConvList(); // 显示后端生成的标题
             refreshMe().catch(() => {});
           },
           onError: (err) => {
@@ -167,7 +219,11 @@ function LoggedInChat() {
         },
       );
     } else {
-      abortRef.current = streamMessage(activeId, { content, model, knowledgeBaseId: kbId }, streamHandlers());
+      abortRef.current = streamMessage(
+        convId,
+        { content, model, knowledgeBaseId: kbId, images: imgs.length ? imgs : undefined },
+        streamHandlers(convId, isNew),
+      );
     }
   }
 
@@ -355,6 +411,23 @@ function LoggedInChat() {
         </div>
 
         <div style={{ padding: "12px 20px 18px", background: "transparent" }}>
+          {images.length > 0 && (
+            <div style={{ maxWidth: 820, margin: "0 auto 8px", display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {images.map((src, i) => (
+                <div key={i} style={{ position: "relative", lineHeight: 0 }}>
+                  <img
+                    src={src}
+                    alt="待识别"
+                    style={{ width: 56, height: 56, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }}
+                  />
+                  <CloseCircleFilled
+                    onClick={() => setImages((p) => p.filter((_, j) => j !== i))}
+                    style={{ position: "absolute", top: -6, right: -6, color: "#888", cursor: "pointer", background: "#fff", borderRadius: "50%" }}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
           <div
             className="composer"
             style={{
@@ -370,6 +443,28 @@ function LoggedInChat() {
               boxShadow: "0 2px 12px rgba(0,0,0,.05)",
             }}
           >
+            {mode === "chat" && (
+              <>
+                <input
+                  ref={imgInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    onPickImages(e.target.files);
+                    e.target.value = ""; // 允许重复选同一文件
+                  }}
+                />
+                <Button
+                  shape="circle"
+                  icon={<PictureOutlined />}
+                  disabled={streaming || images.length >= 4}
+                  onClick={() => imgInputRef.current?.click()}
+                  title="上传图片识别（最多 4 张）"
+                />
+              </>
+            )}
             <Input.TextArea
               value={input}
               onChange={(e) => setInput(e.target.value)}
@@ -388,7 +483,7 @@ function LoggedInChat() {
             {streaming ? (
               <Button danger shape="circle" icon={<StopOutlined />} onClick={handleStop} />
             ) : (
-              <Button className="send-btn" type="primary" shape="circle" icon={<SendOutlined />} onClick={handleSend} disabled={!input.trim()} />
+              <Button className="send-btn" type="primary" shape="circle" icon={<SendOutlined />} onClick={handleSend} disabled={!input.trim() && images.length === 0} />
             )}
           </div>
         </div>

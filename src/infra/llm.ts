@@ -74,8 +74,37 @@ export function llmErrorMessage(err: any): string {
   return "模型调用失败";
 }
 
+// ============================================================
+// Mock 视觉模型（2.0 图像识别 ¥0 跑通用）
+// 后台加一个名字以 "mock" 开头、无需密钥的模型即走此短路：
+// 不调任何上游，回个可证明"图片已送达后端"的文案；接真实 Qwen-VL 仅换模型，业务零改动。
+// ============================================================
+function isMockModel(model?: string): boolean {
+  return !!model && /^mock/i.test(model);
+}
+function countImagesInMessages(messages: any[]): number {
+  const lastUser = [...messages].reverse().find((m) => m?.role === "user");
+  const c = lastUser?.content;
+  return Array.isArray(c) ? c.filter((p: any) => p?.type === "image_url").length : 0;
+}
+function mockVisionReply(messages: any[]): { content: string; tokens: number } {
+  const n = countImagesInMessages(messages);
+  const content =
+    n > 0
+      ? `【mock-vision】我收到了 ${n} 张图片，已验证图片成功送达后端。这是模拟视觉模型，接入真实视觉模型（如通义千问 Qwen-VL）后即可真正识别图像内容。`
+      : "【mock-vision】这是模拟模型的回复，本轮未检测到图片。";
+  return { content, tokens: 30 + n * 1024 }; // 让计费可见：每图记 ~1024 token
+}
+
 /** 非流式对话。 */
 export async function chat(opts: ChatOpts) {
+  if (isMockModel(opts.model)) {
+    const { content, tokens } = mockVisionReply(opts.messages);
+    return {
+      choices: [{ message: { role: "assistant", content } }],
+      usage: { prompt_tokens: tokens, completion_tokens: 0, total_tokens: tokens },
+    } as any;
+  }
   const { client, model, rest, signal } = splitOpts(opts);
   try {
     return await withRetry(() => client.chat.completions.create({ model, stream: false, ...rest }, { signal }));
@@ -90,6 +119,13 @@ export async function chat(opts: ChatOpts) {
  * 开启 stream_options.include_usage → 末个 chunk 带**真实 usage**(精确计量, ADR-C2)。
  */
 export async function* chatStream(opts: ChatOpts): AsyncGenerator<{ content?: string; usage?: any }> {
+  if (isMockModel(opts.model)) {
+    const { content, tokens } = mockVisionReply(opts.messages);
+    // 分块吐出，模拟真流式逐字下发
+    for (let i = 0; i < content.length; i += 12) yield { content: content.slice(i, i + 12) };
+    yield { usage: { prompt_tokens: tokens, completion_tokens: 0, total_tokens: tokens } };
+    return;
+  }
   const { client, model, rest, signal } = splitOpts(opts);
   const stream = await client.chat.completions.create(
     {

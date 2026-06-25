@@ -78,7 +78,7 @@ export function MessageBubble({ msg, disabled, loading, onResendEdit, onRegenera
       onMouseLeave={() => setHover(false)}
     >
       {avatar}
-      <div style={{ maxWidth: "76%", display: "flex", flexDirection: "column", alignItems: isUser ? "flex-end" : "flex-start" }}>
+      <div style={{ maxWidth: "76%", minWidth: 0, display: "flex", flexDirection: "column", alignItems: isUser ? "flex-end" : "flex-start" }}>
         <div className={isUser ? "bubble-user" : "bubble-ai"} style={{ padding: "10px 14px" }}>
           {isUser ? (
             <span style={{ whiteSpace: "pre-wrap" }}>{msg.content}</span>

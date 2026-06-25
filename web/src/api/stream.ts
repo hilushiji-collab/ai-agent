@@ -60,10 +60,10 @@ function streamPost(path: string, body: unknown, handlers: StreamHandlers) {
   return () => ctrl.abort();
 }
 
-/** 发送新消息（流式）。可挂载知识库(RAG)。 */
+/** 发送新消息（流式）。可挂载知识库(RAG)、可带图片(图像识别，base64 data URL)。 */
 export function streamMessage(
   convId: string,
-  body: { content: string; model?: string; knowledgeBaseId?: string },
+  body: { content: string; model?: string; knowledgeBaseId?: string; images?: string[] },
   handlers: StreamHandlers,
 ) {
   return streamPost(`/conversations/${convId}/messages/stream`, body, handlers);

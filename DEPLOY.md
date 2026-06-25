@@ -163,6 +163,57 @@ node dist/cron.mjs renewals    # 对到期订阅发起免密代扣续费
 
 ---
 
+## 7.5 域名 + HTTPS 上线（深圳大陆 ECS：<YOUR_DOMAIN>）
+
+> 目标：`https://<YOUR_DOMAIN>` → 深圳 ECS（`<ECS_IP>`）上的 `aichat-web`。
+> 当前线上已用 **IP + 80 端口** 跑通；下列为接入域名与 HTTPS 的增量步骤。
+
+### 前置（按顺序，前两项是硬阻塞）
+1. **域名实名认证**：阿里云控制台 → 域名 → `<YOUR_ROOT_DOMAIN>` → 实名（已完成）。
+2. **ICP 备案**：大陆 ECS 必需，否则域名走 80/443 会被阿里云/管局拦截（仅 IP 直连不受影响）。
+   - ECS 需**包月 ≥ 3 个月**且有固定公网 IP；阿里云控制台领「备案服务号」→ App 核验 → 管局审核（约 7~20 天）。
+   - 备案主体填主域名 `<YOUR_ROOT_DOMAIN>`，子域名 `<YOUR_DOMAIN>` 自动覆盖。
+3. **DNS 解析**：阿里云云解析 `<YOUR_ROOT_DOMAIN>` 加 A 记录 `aiagent → <ECS_IP>`（实名后即可加）。
+
+### HTTPS 证书（推荐阿里云免费 DV 证书）
+1. 阿里云「数字证书管理服务」→ 申请免费证书 → 绑定 `<YOUR_DOMAIN>` → 签发。
+2. 下载 **Nginx 格式**，得到 `xxx.pem` + `xxx.key`，重命名并放到服务器：
+   ```bash
+   mkdir -p /root/aichat/certs
+   # 上传后重命名：
+   #   /root/aichat/certs/<YOUR_DOMAIN>.pem
+   #   /root/aichat/certs/<YOUR_DOMAIN>.key
+   ```
+
+### 启用 HTTPS（运行时覆盖，免重建镜像）
+`web/nginx.https.conf` 已随仓库提供。给 `aichat-web` 挂载它 + 证书目录，并暴露 443：
+```yaml
+# docker-compose.split.yml 的 aichat-web 片段（备案 + 证书就绪后再改）
+  aichat-web:
+    image: ${WEB_IMAGE}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./web/nginx.https.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+```
+然后 `docker compose -f docker-compose.split.yml --env-file .env up -d aichat-web`。
+> ⚠️ 证书文件不存在时 nginx 会启动失败 —— 务必先放好证书再挂载该配置。
+
+## 7.6 豆包·视觉（火山方舟）生产开启
+
+模型靠 **api 容器启动时跑 seed 落库**。生产库要有豆包，需在 `/root/aichat/.env` 补：
+```ini
+ARK_API_KEY=ark-xxxxxxxx
+DOUBAO_VISION_ENDPOINT=ep-xxxxxxxxxxxxxx-xxxxx
+# 下面两项可省略，用 compose 默认值
+# DOUBAO_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
+# DOUBAO_VISION_ALIAS=豆包·视觉(Doubao-Seed)
+```
+`docker-compose.split.yml` 的 `aichat-api` 环境块已透传这些变量。`up -d` 重建 api 容器时，
+entrypoint 的幂等 seed 会把豆包模型**信封加密入库**（密钥不落明文）。验证：登录后台「模型」列表应出现「豆包·视觉(Doubao-Seed)」。
+
+---
+
 ## 8. 扩容与高可用（演进）
 - 应用无状态 → 多副本 + 负载均衡（K8s Deployment 或 compose scale + 上游 LB）。
 - Redis：会话上下文缓存/限流/额度计数共享态，需独立高可用 Redis。
