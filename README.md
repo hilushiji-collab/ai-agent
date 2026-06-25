@@ -298,6 +298,7 @@ export ALIYUN_CR_PASSWORD="容器镜像服务访问凭证密码"
 | `METERING.md` | 计量与配额设计（原子预扣对账 + 中断按已消耗计费） |
 | `AGENT_GUARDRAILS.md` | Agent 成本/稳定护栏（去重防打转 + token 封顶 + 扇出上限） |
 | `DEPLOY.md` | 部署与运维手册 |
+| `V2_DESIGN.md` | **2.0 顶层设计**：Agent 能力深化 + 多模态，以「可计量动作(Credit)」为收入引擎 |
 
 ---
 

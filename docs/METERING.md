@@ -57,5 +57,68 @@ catch 里按“已消耗”计费（`settleOnInterrupt`）：
 
 代码：`utils/sse.ts`（`abortOnClientClose`）、`infra/llm.ts`（`signal` 透传）、`services/chat.service.ts`、`services/agent.service.ts`。
 
-## 四、未决项（后续）
+## 四、资金流与超量钱包扣费（真钱只进一次 · 预扣→对账 · 风控闸门）
+
+> 状态：已实现。测试 `tests/overage-billing.ts`（超量计费 12 项：余额扣费 + 对账退差 + 充值闭环）。
+
+### 4.1 先分清两种「扣钱」
+
+```
+微信/支付宝 ──[① 充值：真钱仅在此进一次]──> 钱包余额 balance_cents（预付费）
+                                                    │
+本月配额用尽后的用量 ──[② 从余额扣减：只改 DB 数字，不碰支付渠道]──┘
+```
+
+**真实货币只在「① 充值」进来一次，变成预付费余额；之后所有「扣费」都只是递减 `accounts.balance_cents` 这个数字，根本不接触微信/支付宝。** 这是「扣不爆」的结构性根因——花的永远是已充进来的钱。当前充值为沙箱 `mock-pay`，接真实渠道仅换 Provider 实现，逻辑不变。
+
+### 4.2 资金流时序（预扣 → 执行 → 对账，多退少补）
+
+月度配额耗尽且套餐允许超量（`plan.overage_price > 0`）且余额 > 0 时，每次调用走下列三拍（`quota.service.ts`）：
+
+```
+用户充值(一次性)
+  └─> mock-pay 成功 ──> adjustBalance(+amount) ──> balance_cents 增加
+                                                         │
+每次 Agent/对话调用：                                     ▼
+  ① 预扣  reserveQuota → reserveOverage(est)
+         · 校验 overageAvailable: balance_cents > 0 ? 否 → 402 拒绝(余额不足，绝不变负)
+         · 是 → 按「估算超量 token × 单价」从 balance_cents 先扣 reservedCents
+  ② 执行  调 LLM / 工具（真实产生 usage）
+  ③ 对账  settleQuota(actualTokens)
+         · 真实超量 = max(0, 真实总token − 免费配额段)
+         · 应扣 = ceil(真实超量 × 单价 × 100) 分
+         · refund = reservedCents − 应扣  →  adjustBalance(refund)  // >0 退回, <0 追扣
+```
+
+### 4.3 扣减算法（代码注释中的真实例子）
+
+> 剩余配额 100，估算 `est=300`（→ 免费段 `quotaPart=100`，收费段 `overageEstTokens=200`），单价 0.0001 元/token
+> - **预扣**：200 × 0.0001 × 100 = **2 分**（`overageReservedCents`）
+> - 真实只用了 150 → 真实超量 = 150 − 100 = 50 token → 应扣 `ceil(50 × 0.0001 × 100)` = **1 分**
+> - **refund = 2 − 1 = +1 分** → 退回钱包 ✅
+
+因 `estimateTokens` 是**保守上界**，绝大多数对账是**退钱**，极少追扣——**用户永不会被多收**。
+
+### 4.4 风控闸门（已实现）
+
+| 闸门 | 代码 | 作用 |
+|---|---|---|
+| 预扣制（先扣后执行） | `reserveOverage` | 杜绝「先用后赖账」，钱在调用前已落定 |
+| 余额硬门槛 | `overageAvailable`：`balance_cents > 0` | 余额不足直接 402，`reserveOverage` 返回 null，**余额绝不变负** |
+| 多退少补对账 | `settleQuota`（viaOverage 分支） | 按真实用量重算，绝不多收 |
+| 三层时间窗封顶 | 5h/周/月 | 即便有余额，单位时间用量仍封死（见 §一） |
+| Agent 成本封顶 | `agentMaxSteps` / `agentMaxTokens` / 扇出上限 / 去重 | 防 Agent 打转烧钱，单轮花费有天花板 |
+
+代码：`services/quota.service.ts`（`reserveOverage`/`settleQuota` 退差）、`repositories/account.repo.ts`（`reserveOverage`/`adjustBalance`）、`services/billing.service.ts`（充值/钱包）。
+
+### 4.5 接「真实货币」时需补的额外风控（当前未做）
+
+1. **充值制，绝不绑免密代扣**——结构性保命：唯一能反复从微信拉钱的只有「代扣签约」，不签就不可能被掏空。
+2. **单笔 / 单日消费上限**（账户级）。
+3. **消费速率熔断**：短时高频高额 → 自动暂停 + 告警。
+4. **余额低水位告警**：低于阈值主动通知，而非默默扣到 0。
+
+> 1.0 的**自动续费**（`auto-renew`）即「代扣」雏形，但做成了**可插拔 Provider + 需显式签约**——代扣这种危险能力必须用户主动同意才开，设计上是对的。
+
+## 五、未决项（后续）
 - Redis 故障时配额读路径的 fail-open/closed 策略（当前 Redis 挂会让对话 502，需显式降级）。

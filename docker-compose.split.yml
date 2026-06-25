@@ -1,0 +1,63 @@
+# ============================================================
+# 前后端分离部署：阿里云私有镜像 + pg + redis
+# ------------------------------------------------------------
+#   aichat-api  ← 后端镜像 api1.x（仅 3000，内部访问）
+#   aichat-web  ← 前端镜像 web1.x（nginx 托管 SPA + 反代 /api/v1 到 aichat-api:3000）
+#   注意：后端 service 名必须是 aichat-api —— web 镜像内 nginx 按此名反代。
+#
+# 用法（服务器上）：
+#   cd /root/aichat
+#   # .env 里配好 PG_PASSWORD / JWT_SECRET / MASTER_KEY / DEEPSEEK_API_KEY / SEED_ADMIN_PASSWORD
+#   docker compose -f docker-compose.split.yml --env-file .env up -d
+# ============================================================
+services:
+  ai-agent-pg:
+    image: pgvector/pgvector:pg16
+    container_name: aichat-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aiagent
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-aiagent_pwd}
+      POSTGRES_DB: ai_agent
+    volumes: ["aichat_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aiagent -d ai_agent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ai-agent-redis:
+    image: redis:7
+    container_name: aichat-redis
+    restart: unless-stopped
+
+  aichat-api:
+    image: ${API_IMAGE:?需设置 API_IMAGE}
+    container_name: aichat-api
+    restart: unless-stopped
+    depends_on:
+      ai-agent-pg:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://aiagent:${PG_PASSWORD:-aiagent_pwd}@ai-agent-pg:5432/ai_agent
+      REDIS_URL: redis://ai-agent-redis:6379
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      JWT_SECRET: ${JWT_SECRET:?must set}
+      MASTER_KEY: ${MASTER_KEY:?must set}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-admin12345}
+      ENFORCE_QUOTA: "true"
+      MODERATION_ENABLED: "true"
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    expose: ["3000"]
+
+  aichat-web:
+    image: ${WEB_IMAGE:?需设置 WEB_IMAGE}
+    container_name: aichat-web
+    restart: unless-stopped
+    depends_on: [aichat-api]
+    ports: ["80:80"]
+
+volumes:
+  aichat_pg:
