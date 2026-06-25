@@ -62,14 +62,17 @@ command -v docker >/dev/null || die "未找到 docker，请先安装 Docker Desk
 docker buildx version >/dev/null 2>&1 || die "未找到 docker buildx（Docker Desktop 自带；旧版请升级）"
 
 # ---------- 登录阿里云镜像仓库 ----------
-log "登录镜像仓库 ${REGISTRY} ..."
-if [[ -n "${ALIYUN_CR_PASSWORD:-}" && -n "${ALIYUN_CR_USER:-}" ]]; then
+if grep -q "$REGISTRY" "${HOME}/.docker/config.json" 2>/dev/null; then
+  ok "检测到已登录 ${REGISTRY}，跳过登录"
+elif [[ -n "${ALIYUN_CR_PASSWORD:-}" && -n "${ALIYUN_CR_USER:-}" ]]; then
+  log "登录镜像仓库 ${REGISTRY} ..."
   echo "$ALIYUN_CR_PASSWORD" | docker login "$REGISTRY" -u "$ALIYUN_CR_USER" --password-stdin
+  ok "登录成功"
 else
   warn "未设置 ALIYUN_CR_USER / ALIYUN_CR_PASSWORD，改用交互式登录"
   docker login "$REGISTRY"
+  ok "登录成功"
 fi
-ok "登录成功"
 
 # ---------- 准备 buildx 构建器（交叉构建到目标架构） ----------
 BUILDER="aichat-builder"

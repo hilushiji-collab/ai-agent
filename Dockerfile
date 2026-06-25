@@ -6,6 +6,7 @@ RUN npm ci
 COPY tsconfig.json esbuild.config.mjs ./
 COPY src ./src
 COPY migrations ./migrations
+COPY scripts ./scripts
 RUN npm run build
 
 # ============ 运行阶段 ============
