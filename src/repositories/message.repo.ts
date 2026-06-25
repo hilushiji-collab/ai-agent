@@ -38,6 +38,32 @@ export async function addMessage(conversationId: string, msg: NewMessage): Promi
   return r.rows[0];
 }
 
+/**
+ * 批量插入多条消息（一次 multi-row INSERT，替代逐条 await 的串行往返）。
+ * 返回行按 VALUES 顺序（PG 保证），便于取末条 assistant 的 id。
+ */
+export async function addMessages(conversationId: string, msgs: NewMessage[]): Promise<MessageRow[]> {
+  if (msgs.length === 0) return [];
+  const values: string[] = [];
+  const params: unknown[] = [conversationId];
+  let p = 1;
+  for (const m of msgs) {
+    values.push(`($1, $${++p}, $${++p}, $${++p}, $${++p})`);
+    params.push(
+      m.role,
+      m.content ?? null,
+      m.tool_calls ? JSON.stringify(m.tool_calls) : null,
+      m.tool_call_id ?? null,
+    );
+  }
+  const r = await pool.query<MessageRow>(
+    `INSERT INTO messages(conversation_id, role, content, tool_calls, tool_call_id)
+     VALUES ${values.join(", ")} RETURNING *`,
+    params,
+  );
+  return r.rows;
+}
+
 /** 取单条消息（校验属于某会话）。 */
 export async function getMessage(id: string, conversationId: string): Promise<MessageRow | null> {
   const r = await pool.query<MessageRow>(

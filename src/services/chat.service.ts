@@ -5,7 +5,7 @@
  * 在原基础上接入：用户归属、模型选择、三层额度(校验+入账)。
  * ============================================================
  */
-import { chat, chatStream, MODEL, llmErrorMessage } from "../infra/llm";
+import { chat, chatStream, llmErrorMessage } from "../infra/llm";
 import {
   addMessage,
   getMessage,

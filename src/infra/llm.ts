@@ -106,3 +106,40 @@ export async function* chatStream(opts: ChatOpts): AsyncGenerator<{ content?: st
     if (content || usage) yield { content: content ?? undefined, usage };
   }
 }
+
+/**
+ * 流式对话（工具感知版）：供 Agent 循环使用。
+ * 边流边 yield 文本增量(contentDelta)，并在内部把分片的 tool_calls 增量按 index 拼装完整；
+ * 流结束时 yield 一个 { final:true, toolCalls, usage } —— 据此决定“出最终答案”还是“调工具再循环”。
+ * 这样 Agent 的最终答案能像普通对话一样真流式逐字下发(而非整段生成完再 slice 伪装)。
+ */
+export async function* chatStreamTools(
+  opts: ChatOpts,
+): AsyncGenerator<{ contentDelta?: string; final?: boolean; toolCalls?: any[]; usage?: any }> {
+  const { client, model, rest, signal } = splitOpts(opts);
+  const stream = await client.chat.completions.create(
+    { model, stream: true, stream_options: { include_usage: true }, ...rest },
+    { signal },
+  );
+
+  const acc: any[] = []; // 按 tool_call index 累积拼装
+  let usage: any;
+  for await (const chunk of stream) {
+    if ((chunk as any).usage) usage = (chunk as any).usage;
+    const delta = chunk.choices[0]?.delta as any;
+    if (!delta) continue;
+    if (delta.content) yield { contentDelta: delta.content };
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const idx = tc.index ?? 0;
+        if (!acc[idx]) acc[idx] = { id: tc.id, type: "function", function: { name: "", arguments: "" } };
+        const slot = acc[idx];
+        if (tc.id) slot.id = tc.id;
+        if (tc.function?.name) slot.function.name += tc.function.name;
+        if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+      }
+    }
+  }
+  const toolCalls = acc.filter(Boolean);
+  yield { final: true, toolCalls: toolCalls.length ? toolCalls : undefined, usage };
+}

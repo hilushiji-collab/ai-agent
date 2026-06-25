@@ -5,6 +5,7 @@
 import type { Tool } from "../types";
 import { config } from "../config";
 import { logger } from "../logger";
+import { assertPublicUrl } from "../utils/ssrf";
 
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36";
@@ -119,8 +120,18 @@ export const fetchUrlTool: Tool = {
   run: async (args) => {
     const url = String(args.url ?? "").trim();
     if (!/^https?:\/\//.test(url)) return { error: "请提供有效的 http(s) 网址" };
+    // SSRF 防护：模型自主调用，必须拦截内网/回环/云元数据地址
+    const guard = await assertPublicUrl(url);
+    if (!guard.ok) {
+      logger.warn({ url, reason: guard.reason }, "fetch_url 拦截了不安全地址(SSRF)");
+      return { url, error: `禁止访问该地址：${guard.reason}` };
+    }
     try {
-      const res = await fetchWithTimeout(url);
+      // redirect:"manual" → 不自动跟随跳转，避免“公网 302 到内网”绕过 SSRF 校验
+      const res = await fetchWithTimeout(url, { redirect: "manual" });
+      if (res.status >= 300 && res.status < 400) {
+        return { url, error: "该地址发生跳转，已出于安全考虑停止抓取" };
+      }
       const html = await res.text();
       const text = stripTags(html.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/<style[\s\S]*?<\/style>/gi, "")).slice(0, 2500);
       return { url, text };

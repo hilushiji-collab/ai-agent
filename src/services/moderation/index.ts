@@ -15,11 +15,15 @@ export interface ModCtx {
   conversationId?: string | null;
 }
 
-/** 单段文本审核（带 fail-closed 与留痕）。 */
+/** 单段文本审核（带 fail-closed 与留痕）。
+ * logPass=false 时不为“通过”写日志——流式输出会逐段审核，
+ * 若每段都落一行 pass 会造成严重写放大；改由调用方在结束时聚合写一条。
+ * 命中(block)与异常始终留痕，保证合规审计不丢。 */
 export async function moderate(
   text: string,
   phase: "input" | "output",
   ctx: ModCtx,
+  opts: { logPass?: boolean } = {},
 ): Promise<ModerationResult> {
   // 总开关关闭（如海外地域可配置不审）→ 直接通过
   if (!config.moderationEnabled) return { ok: true };
@@ -34,15 +38,18 @@ export async function moderate(
     result = { ok: false, categories: ["moderation_unavailable"] };
   }
 
-  // 留痕（命中或异常时记录片段；通过的也记 verdict 便于统计）
-  await addModerationLog({
-    userId: ctx.userId,
-    conversationId: ctx.conversationId,
-    phase,
-    verdict: result.ok ? "pass" : "block",
-    categories: result.categories,
-    snippet: result.ok ? undefined : text,
-  }).catch(() => {}); // 写日志失败不应影响主判定
+  // 留痕：命中/异常必记；通过仅在 logPass!==false 时记（避免流式逐段写放大）
+  const shouldLog = !result.ok || opts.logPass !== false;
+  if (shouldLog) {
+    await addModerationLog({
+      userId: ctx.userId,
+      conversationId: ctx.conversationId,
+      phase,
+      verdict: result.ok ? "pass" : "block",
+      categories: result.categories,
+      snippet: result.ok ? undefined : text,
+    }).catch(() => {}); // 写日志失败不应影响主判定
+  }
 
   return result;
 }
@@ -56,12 +63,74 @@ export interface StreamProgress {
   usage?: any; // 上游已透传的真实用量(若有)
 }
 
+const FLUSH_SIZE = 80; // 攒够约 80 字或遇句末标点就审一段（调大以摊薄审核调用与下发次数）
+
 /**
- * 流式输出分段审核管道。
+ * 可复用的“边审边发”输出审核漏斗。
+ * 把零散的文本增量(push)缓冲成小段，逐段审核后才 send("delta")；命中即停（blocked=true）。
+ * 普通流式对话与 Agent 真流式最终答案共用它，统一审核口径与下发节奏。
+ * 传入 progress 时镜像已下发文本，供中途抛错时按已消耗计费(防成本泄漏)。
+ * 通过的段落不逐条落库；end() 时若整体通过，聚合写一条 pass 审计记录。
+ */
+export function createModeratedSink(
+  send: (event: string, data: unknown) => void,
+  ctx: ModCtx,
+  progress?: StreamProgress,
+) {
+  let full = "";
+  let pending = "";
+  let blocked = false;
+
+  const flush = async (): Promise<boolean> => {
+    if (blocked) return false;
+    if (!pending) return true;
+    const r = await moderate(pending, "output", ctx, { logPass: false }); // 段落级不写 pass，避免写放大
+    if (!r.ok) {
+      blocked = true;
+      return false; // 命中 → 不下发
+    }
+    send("delta", { text: pending });
+    full += pending;
+    if (progress) progress.full = full; // 镜像，供抛错时计费
+    pending = "";
+    return true;
+  };
+
+  return {
+    /** 喂入一段文本增量；满阈值或遇句末标点即审一段。返回 false 表示已命中拦截。 */
+    async push(piece: string): Promise<boolean> {
+      if (blocked || !piece) return !blocked;
+      pending += piece;
+      if (pending.length >= FLUSH_SIZE || /[。！？!?\n]/.test(piece)) return flush();
+      return true;
+    },
+    /** 收尾：冲刷残留；若整体通过，聚合写一条 pass 审计记录（替代逐段 pass）。 */
+    async end(): Promise<void> {
+      await flush();
+      if (!blocked && full.trim()) {
+        await addModerationLog({
+          userId: ctx.userId,
+          conversationId: ctx.conversationId,
+          phase: "output",
+          verdict: "pass",
+        }).catch(() => {});
+      }
+    },
+    get full() {
+      return full;
+    },
+    get blocked() {
+      return blocked;
+    },
+  };
+}
+
+export type ModeratedSink = ReturnType<typeof createModeratedSink>;
+
+/**
+ * 流式输出分段审核管道（基于 createModeratedSink 的薄封装，保留原签名）。
  * 把上游的 delta 流缓冲成小段，逐段审核后才下发(send)；命中即停。
  * 同时透传上游末个 chunk 的真实 usage(精确计量)。
- * 传入 progress 时，已下发输出/usage 会实时镜像进去——即使中途抛错(LLM 报错/客户端断开)，
- * 调用方也能从 progress 读到"已消耗"，避免中断=免费(成本泄漏)。
  * 返回 { full, blocked, usage }。
  */
 export async function pipeModeratedStream(
@@ -70,34 +139,21 @@ export async function pipeModeratedStream(
   ctx: ModCtx,
   progress?: StreamProgress,
 ): Promise<{ full: string; blocked: boolean; usage?: any }> {
-  let full = "";
-  let pending = "";
+  const sink = createModeratedSink(send, ctx, progress);
   let usage: any;
-  const FLUSH_SIZE = 40; // 攒够约 40 字或遇句末标点就审一段
-
-  const flush = async (): Promise<boolean> => {
-    if (!pending) return true;
-    const r = await moderate(pending, "output", ctx);
-    if (!r.ok) return false; // 命中 → 不下发
-    send("delta", { text: pending });
-    full += pending;
-    if (progress) progress.full = full; // 镜像，供抛错时计费
-    pending = "";
-    return true;
-  };
 
   for await (const item of iter) {
     if (item.usage) {
       usage = item.usage; // 末个 chunk 的真实用量
       if (progress) progress.usage = usage;
     }
-    const piece = item.content;
-    if (!piece) continue;
-    pending += piece;
-    if (pending.length >= FLUSH_SIZE || /[。！？!?\n]/.test(piece)) {
-      if (!(await flush())) return { full, blocked: true, usage };
+    if (item.content) {
+      if (!(await sink.push(item.content))) {
+        await sink.end();
+        return { full: sink.full, blocked: true, usage };
+      }
     }
   }
-  if (!(await flush())) return { full, blocked: true, usage };
-  return { full, blocked: false, usage };
+  await sink.end();
+  return { full: sink.full, blocked: sink.blocked, usage };
 }

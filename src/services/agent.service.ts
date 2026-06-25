@@ -6,10 +6,10 @@
  * 本版接入：用户归属、模型选择、三层额度(每步入账)。
  * ============================================================
  */
-import { chat, MODEL } from "../infra/llm";
+import { chat, chatStreamTools } from "../infra/llm";
 import { config } from "../config";
 import { toolSchemas, execTool } from "../tools";
-import { addMessage } from "../repositories/message.repo";
+import { addMessage, addMessages } from "../repositories/message.repo";
 import { recordUsage } from "../repositories/usage.repo";
 import { maybeSetTitle, touchConversation, setConversationModel } from "../repositories/conversation.repo";
 import { loadHistory, withSystem, invalidateHistory } from "./context";
@@ -17,7 +17,7 @@ import { ensureOwned } from "./conversation.service";
 import { checkQuota, reserveQuota, settleQuota, estimateTokens } from "./quota.service";
 import { resolveModel } from "./model.service";
 import { loadAccount, assertModelAllowed } from "./account.service";
-import { moderate, BLOCKED_OUTPUT_MESSAGE } from "./moderation";
+import { moderate, BLOCKED_OUTPUT_MESSAGE, createModeratedSink } from "./moderation";
 import { abortOnClientClose } from "../utils/sse";
 import { Errors } from "../errors";
 import { logger } from "../logger";
@@ -204,53 +204,80 @@ export async function runAgentStream(
       if (spentTokens >= config.agentMaxTokens) break; // 整轮 token 超限 → 收口
       // 每一步原子预扣 + 真实用量对账（关闭并发竞态）
       const reservation = await reserveQuota(account, estimateTokens(messages));
-      let resp: any;
+
+      // 真流式：边流边审边发。文本增量经审核漏斗逐字下发；tool_calls 增量在底层拼装，
+      // 流结束时一次性给出。最终答案不再“整段生成完再 slice”，首字延迟≈普通对话。
+      const sink = createModeratedSink(send, { userId, conversationId });
+      let toolCalls: any[] | undefined;
+      let usage: any;
       let stepTokens = 0;
       try {
-        resp = await chat({ messages, model: provider.name, baseUrl: provider.baseUrl, apiKey: provider.apiKey, tools: toolSchemas, signal });
-        const usage = resp.usage as any;
+        for await (const ev of chatStreamTools({
+          messages,
+          model: provider.name,
+          baseUrl: provider.baseUrl,
+          apiKey: provider.apiKey,
+          tools: toolSchemas,
+          signal,
+        })) {
+          if (ev.contentDelta) await sink.push(ev.contentDelta);
+          if (ev.final) {
+            toolCalls = ev.toolCalls;
+            usage = ev.usage;
+          }
+        }
         stepTokens = usage?.total_tokens ?? reservation.est;
         await recordUsage(conversationId, provider.name, usage ?? ({ total_tokens: stepTokens } as any), userId, account.id);
       } finally {
         await settleQuota(reservation, stepTokens);
       }
       spentTokens += stepTokens;
+      await sink.end(); // 冲刷残留 + 聚合写一条审计
 
-      const msg = resp.choices[0]?.message;
-      const toolCalls = msg?.tool_calls;
+      // 本步输出被审核拦截 → 作为最终答复收口（与普通流式对话口径一致）
+      if (sink.blocked) {
+        const saved = await addMessage(conversationId, { role: "assistant", content: BLOCKED_OUTPUT_MESSAGE });
+        await finalize(conversationId, content, provider.name);
+        send("error", { code: "CONTENT_BLOCKED", message: "生成内容不合规，已中断" });
+        send("done", { messageId: saved.id });
+        return;
+      }
 
-      // 最终答案
+      // 无工具调用 → 最终答案（已逐字真流式下发，无需再 slice）
       if (!toolCalls || toolCalls.length === 0) {
-        const raw = msg?.content ?? "";
-        const outMod = await moderate(raw, "output", { userId, conversationId });
-        const finalText = outMod.ok ? raw : BLOCKED_OUTPUT_MESSAGE;
-        for (let i = 0; i < finalText.length; i += 24) send("delta", { text: finalText.slice(i, i + 24) }); // 分块出字
-        const saved = await addMessage(conversationId, { role: "assistant", content: finalText });
+        const saved = await addMessage(conversationId, { role: "assistant", content: sink.full });
         await finalize(conversationId, content, provider.name);
         send("done", { messageId: saved.id });
         return;
       }
 
-      // 工具调用：先存 assistant(tool_calls)
-      messages.push(msg);
-      await addMessage(conversationId, { role: "assistant", content: msg?.content ?? null, tool_calls: toolCalls as any });
+      // 有工具调用：assistant 消息可能含前导文本(sink.full，已下发)+ tool_calls
+      const preamble = sink.full || null;
+      messages.push({ role: "assistant", content: preamble, tool_calls: toolCalls as any });
 
-      let ti = 0;
-      for (const call of toolCalls as any[]) {
-        let args: Record<string, any> = {};
-        try {
-          args = JSON.parse(call.function.arguments || "{}");
-        } catch {
-          args = {};
-        }
-        send("step", { tool: call.function.name, args }); // 实时：开始调用
-        const out: any = await execGuarded(seen, ti++, call.function.name, args); // 护栏：去重 + 扇出上限
-        send("tool_result", { tool: call.function.name, ok: !out?.error, preview: previewOf(out) });
-        logger.info({ tool: call.function.name, step }, "Agent(stream) 调用工具");
-        const toolMsg = { role: "tool" as const, tool_call_id: call.id, content: JSON.stringify(out) };
-        messages.push(toolMsg);
-        await addMessage(conversationId, { role: "tool", content: toolMsg.content, tool_call_id: call.id });
-      }
+      // 并行执行工具(带护栏：去重 + 扇出上限)；每个 tool_call_id 都必须有响应
+      const toolMsgs = await Promise.all(
+        (toolCalls as any[]).map(async (call: any, i: number) => {
+          let args: Record<string, any> = {};
+          try {
+            args = JSON.parse(call.function.arguments || "{}");
+          } catch {
+            args = {};
+          }
+          send("step", { tool: call.function.name, args }); // 实时：开始调用
+          const out: any = await execGuarded(seen, i, call.function.name, args); // 护栏：去重 + 扇出上限
+          send("tool_result", { tool: call.function.name, ok: !out?.error, preview: previewOf(out) });
+          logger.info({ tool: call.function.name, step }, "Agent(stream) 调用工具");
+          return { role: "tool" as const, tool_call_id: call.id, content: JSON.stringify(out) };
+        }),
+      );
+      for (const r of toolMsgs) messages.push(r);
+
+      // 批量入库：assistant(tool_calls) + 各 tool 结果，一次往返替代逐条 await
+      await addMessages(conversationId, [
+        { role: "assistant", content: preamble, tool_calls: toolCalls as any },
+        ...toolMsgs.map((r) => ({ role: "tool" as const, content: r.content, tool_call_id: r.tool_call_id })),
+      ]);
     }
     // 达到步数/额度上限(或客户端已断开)
     const fallback = AGENT_EXHAUSTED_MESSAGE;
