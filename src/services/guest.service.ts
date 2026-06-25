@@ -46,8 +46,11 @@ export async function guestStream(
   // 游客固定用默认模型（忽略前端传的 model，防止白嫖付费模型）
   const provider = await resolveModel(undefined, null);
 
-  // 计一次试用（总量制：只 incr，不设过期 → 每个 IP 永久累计）
+  // 计一次试用（每日制：incr 后对首次计数设当日过期 → 每个 IP 每天累计，次日重置）
   const n = await redis.incr(key);
+  if (n === 1) await redis.expire(key, 86400);
+  // 旧实现（总量制：只 incr，不设过期 → 每个 IP 永久累计）：
+  // const n = await redis.incr(key);
 
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
