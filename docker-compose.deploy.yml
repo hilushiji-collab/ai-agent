@@ -10,7 +10,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: aiagent
-      POSTGRES_PASSWORD: ${PG_PASSWORD:-aiagent_pwd}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:?生产必须设置 PG_PASSWORD(高强度随机)；勿用默认弱口令}
       POSTGRES_DB: ai_agent
     volumes: ["ai_agent_prod_pg:/var/lib/postgresql/data"]
     healthcheck:
@@ -34,12 +34,12 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
-      DATABASE_URL: postgresql://aiagent:${PG_PASSWORD:-aiagent_pwd}@ai-agent-pg:5432/ai_agent
+      DATABASE_URL: postgresql://aiagent:${PG_PASSWORD:?生产必须设置 PG_PASSWORD(高强度随机)；勿用默认弱口令}@ai-agent-pg:5432/ai_agent
       REDIS_URL: redis://ai-agent-redis:6379
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
       JWT_SECRET: ${JWT_SECRET:?must set}
       MASTER_KEY: ${MASTER_KEY:?must set}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-admin12345}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?生产必须设置 SEED_ADMIN_PASSWORD(≥10 位强密码)}
       ENFORCE_QUOTA: "true"
       MODERATION_ENABLED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:-}
